@@ -23,10 +23,10 @@ SOFTWARE.*/
 #define LEXER_H_
 
 
-#include "zuko-src.h"
 #include "token.h"
-#include "token-vector.h"
 #include <stdint.h>
+#include <stdbool.h>
+#include "arena.h"
 
 #ifdef __cplusplus
 extern "C"{
@@ -34,29 +34,35 @@ extern "C"{
 
 char* int64_to_string(int64_t x);
 
-typedef struct lexer_ctx
+typedef struct lexer
 {
-    const char* filename;
-    const char* source_code;
-    size_t srcLen;
-    bool print_error;
+    arena* arena;
+    const char* input;
+    size_t len;
     size_t line_num;  
-    bool had_error;
-    const char* errmsg;
     size_t k;
+    size_t col_offset;
+    size_t peeked_idx;
+    size_t peeked_line_num;
     char buffer[200];
-}lexer_ctx;
+    token peeked;
+    bool reuse_peeked;
+}lexer;
 
-bool iskeyword(const char* s);
-token resolve_macro(lexer_ctx* ctx,const char* name,size_t length);
-void str(lexer_ctx* ctx,token_vector*);
-void macro(lexer_ctx* ctx,token_vector*);
-void comment(lexer_ctx* ctx,token_vector*);
-void numeric(lexer_ctx* ctx,token_vector*);
-void id(lexer_ctx* ctx,token_vector*);
+bool iskeyword(const char* s, size_t len, token* result);
 
-void lex_error(lexer_ctx* ctx,const char* type,const char* msg);
-token_vector tokenize(lexer_ctx* ctx,const zuko_src* src,bool print_error,size_t root_idx,size_t start);
+token resolve_macro(lexer* ctx,const char* name,size_t length);
+token STRING(lexer* ctx);
+token MACRO(lexer* ctx);
+token COMMENT(lexer* ctx);
+token NUMERIC(lexer* ctx);
+token IDENTIFIER(lexer* ctx);
+token lexer_get_token(lexer* ctx);
+token lexer_peek_token(lexer* ctx);
+void lexer_move_past_peeked(lexer* ctx);
+void lexer_set_source(lexer* ctx,  const char* src);
+void lexer_cleanup(lexer* ctx);
+
 
 #ifdef __cplusplus
 }

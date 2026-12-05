@@ -3,17 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include "token-vector.h"
 #include "token.h"
 #include <float.h>
 #include <time.h>
 #include <limits.h>
+#include <stdbool.h>
 #include "dyn-str.h"
-#include "misc.h"
-#include "convo.h"
-#include "repl.h"
-#include "zuko-ver.h"
-void REPL();
+#include "inttypes.h"
+#include "conversion.h"
 
 const char* keywords[] = {
     "var",
@@ -40,86 +37,121 @@ const char* keywords[] = {
     "throw",
     "yield",
     "as",
-    "gc"
+    "gc",
+    "and",
+    "or",
+    "is",
+    "true",
+    "false"
+};
+token_type keyword_types[] = {
+    VAR_TOKEN,
+    IF_TOKEN,
+    ELSE_TOKEN,
+    WHILE_TOKEN,
+    DOWHILE_TOKEN,
+    IMPORT_TOKEN,
+    RETURN_TOKEN,
+    BREAK_TOKEN,
+    CONTINUE_TOKEN,
+    FUNCTION_TOKEN,
+    NIL_TOKEN,
+    FOR_TOKEN,
+    TO_TOKEN,
+    DTO_TOKEN,
+    STEP_TOKEN,
+    FOREACH_TOKEN,
+    NAMESPACE_TOKEN,
+    CLASS_TOKEN,
+    EXTENDS_TOKEN,
+    TRY_TOKEN,
+    CATCH_TOKEN,
+    THROW_TOKEN,
+    YIELD_TOKEN,
+    AS_TOKEN,
+    GC_TOKEN,
+    AND_TOKEN,
+    OR_TOKEN,
+    IS_TOKEN,
+    BOOL_TOKEN,
+    BOOL_TOKEN
 };
 
-bool iskeyword(const char* s)
+char* MACRO_INT_MAX = NULL;
+char* MACRO_INT_MIN = NULL;
+char* MACRO_INT64_MAX = NULL;
+char* MACRO_INT64_MIN = NULL;
+char* MACRO_CLOCKS_PER_SEC = NULL;
+char* MACRO_SEEK_CUR = NULL;
+char* MACRO_SET_SET = NULL;
+char* MACRO_SET_END = NULL;
+
+
+bool iskeyword(const char* s, size_t len,token* result)
 {
     for(size_t k=0;k<sizeof(keywords)/sizeof(char*);k+=1)
     {
-        if(strcmp(s,keywords[k]) == 0)
+        if(strlen(keywords[k]) == len && strncmp(s, keywords[k], len) == 0)
+        {
+            result->content = (char*)keywords[k];
+            result->type = keyword_types[k];
             return true;
+        }
     }
     return false;
 }
 
-char* char_to_str(char ch)
-{
-    char tmp[2] = {ch,0};
-    return strdup(tmp);
-}
 
-void lexErr(lexer_ctx* ctx,const char* type,const char* msg)
-{
-    ctx->had_error = true;
-    ctx->errmsg = msg;
-    if(!ctx->print_error)
-        return;
-    fprintf(stderr,"\nFile %s\n",ctx->filename);
-    fprintf(stderr,"%s at line %zu\n",type,ctx->line_num);
-    size_t l = 1;
-    size_t k = 0;
-    while(ctx->source_code[k]!=0 && l<=ctx->line_num)
-    {
-        if(ctx->source_code[k]=='\n')
-            l+=1;
-        else if(l==ctx->line_num)
-            fputc(ctx->source_code[k],stderr);
-        k+=1;
-    }
-    fprintf(stderr,"\n%s\n",msg);
-    if(REPL_MODE)
-      repl();
-}
 bool matches(const char* a,const char* b,size_t a_length)
 {
     return (strncmp(a,b,a_length) == 0) && strlen(b) == a_length;
 }
-token resolve_macro(lexer_ctx* ctx,const char* name,size_t length)
+token make_error_token(size_t ln,const char* content)
+{
+    token t = {
+        .ln = ln,
+        .content = (char*)content,
+        .type = ERROR_TOKEN
+    };
+    return t;
+}
+static inline char* int64_to_str_on_arena(lexer* ctx, int64_t value)
+{
+    char buffer[20];
+    snprintf(buffer, 20, "%" PRId64, value);
+    return alloc_str(ctx->arena, buffer, strlen(buffer));
+}
+token resolve_macro(lexer* ctx,const char* name,size_t length)
 {
     size_t lineno = ctx->line_num;
     if(matches(name , "SEEK_CUR",length))
-        return make_token(NUM_TOKEN,int64_to_str(SEEK_CUR),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,SEEK_CUR),lineno);
     else if(matches(name , "SEEK_SET",length))
-        return make_token(NUM_TOKEN,int64_to_str(SEEK_SET),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,SEEK_SET),lineno);
     else if(matches(name , "SEEK_END",length))
-        return make_token(NUM_TOKEN,int64_to_str(SEEK_END),lineno);
-    else if(matches(name , "pi",length))
-        return make_token(FLOAT_TOKEN,strdup("3.14159"),lineno);
-    else if(matches(name , "e",length))
-        return make_token(FLOAT_TOKEN,strdup("2.718"),lineno);
-    else if(matches(name , "clocks_per_sec",length))
-        return make_token(NUM_TOKEN,int64_to_str(CLOCKS_PER_SEC),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,SEEK_END),lineno);
+    else if(matches(name , "CLOCKS_PER_SEC",length))
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,CLOCKS_PER_SEC),lineno);
     else if(matches(name , "INT_MIN",length))
-        return make_token(NUM_TOKEN,int64_to_str(INT_MIN),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,INT_MIN),lineno);
     else if(matches(name , "INT_MAX",length))
-        return make_token(NUM_TOKEN,int64_to_str(INT_MAX),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,INT_MAX),lineno);
     else if(matches(name , "INT64_MIN",length))
-        return make_token(NUM_TOKEN,int64_to_str(LLONG_MIN),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,LLONG_MIN),lineno);
     else if(matches(name , "INT64_MAX",length) )        
-        return make_token(NUM_TOKEN,int64_to_str(LLONG_MAX),lineno);
-    else if(matches(name , "os",length))
-        return make_token(STRING_TOKEN,strdup(get_os_name()),lineno);
-    else if(matches(name , "version",length))
-        return make_token(STRING_TOKEN,strdup(ZUKO_VER_STR),lineno);
-    else if(matches(name,"filename",length))
-        return make_token(STRING_TOKEN,strdup(ctx->filename),lineno);
+        return make_token(NUM_TOKEN,int64_to_str_on_arena(ctx,LLONG_MAX),lineno);
+    //else if(matches(name , "os",length))
+    //    return make_token(STRING_TOKEN,strdup(get_os_name()),lineno);
+    //else if(matches(name , "version",length))
+    //    return make_token(STRING_TOKEN,strdup(ZUKO_VER_STR),lineno);
+    //else if(matches(name,"filename",length))
+    //   return make_token(STRING_TOKEN,strdup(ctx->filename),lineno);
     else if(matches(name,"lineno",length))
         return make_token(STRING_TOKEN,int64_to_str(ctx->line_num),lineno);
     else
-        return make_token(END_TOKEN,"",0); //to indicate macro not found
+        return make_error_token(ctx->line_num,"Unknown macro"); //to indicate macro not found
 }
-void str(lexer_ctx* ctx,token_vector* tokenlist)
+token STRING(lexer* ctx)
 {
     size_t j = ctx->k + 1;
     bool match = false;
@@ -127,8 +159,8 @@ void str(lexer_ctx* ctx,token_vector* tokenlist)
     size_t LN = ctx->line_num;
     dyn_str t;
     dyn_str_init(&t);
-    const char* src = ctx->source_code;
-    size_t src_length = ctx->srcLen;
+    const char* src = ctx->input;
+    size_t src_length = ctx->len;
 
     while(j < src_length)
     {
@@ -138,6 +170,7 @@ void str(lexer_ctx* ctx,token_vector* tokenlist)
             if(!escaped)
             {
                 match = true;
+                j++;
                 break;
             }
             escaped = false;
@@ -192,55 +225,45 @@ void str(lexer_ctx* ctx,token_vector* tokenlist)
             bool invalidSecondChar = hasMoreChars && (!isalpha(src[j+2]) && !isdigit(src[j+2]));
             if(invalidFirstChar || invalidSecondChar)
             {
-                lexErr(ctx,"SyntaxError","Expected 2 hex digits after '\\x'");
-                return;
+                ctx->k = j + 3;
+                return make_error_token(ctx->line_num,"Expected 2 hex digits after '\\x' ");
             }
             char tmp[] = {src[j+1],src[j+2],0};
-            unsigned char ch = hex_to_uint8(tmp);
+            unsigned char ch = 0; //IMPORTANT hex_to_uint8(tmp);
             dyn_str_push(&t, ch);
             j += 2;
             escaped = false;
         }
+        else if(escaped)
+            return make_error_token(ctx->line_num,"Unknown escape character in string literal");
         else
-        {
-            if(escaped) // unknown escape sequence
-            {
-                lexErr(ctx,"SyntaxError","Unknown escape character in string!");
-                return;
-            }
             dyn_str_push(&t, src[j]);
-        }
         j+=1;
     }
     if(!match)
-    {
-        ctx->line_num = LN;
-        lexErr(ctx,"SyntaxError","Error expected a '\"' at the end!");
-        return;
-    }
+        return make_error_token(ctx->line_num, "Missing '\"' at the end of string literal");
     if(escaped)
-    {
-        lexErr(ctx,"SyntaxError","String has non terminated escape sequence!");
-        return;
-    }
-    token_vector_push(tokenlist,(make_token(STRING_TOKEN,t.arr,ctx->line_num)));
+        return make_error_token(ctx->line_num,"String has non terminated escape sequence!");
+    
     ctx->k = j;
+    
+    char* content = alloc_str(ctx->arena, t.arr, t.length);
+    dyn_str_destroy(&t);
+    return make_token(STRING_TOKEN, content, ctx->line_num);
 }
-void macro(lexer_ctx* ctx,token_vector* tokenlist)
+token MACRO(lexer* ctx)
 {
-    const char* src = ctx->source_code;
-    size_t src_length = ctx->srcLen;
+    const char* src = ctx->input;
+    size_t src_length = ctx->len;
+    
     if(ctx->k + 1 == src_length) //last character
-    {
-        lexErr(ctx,"SyntaxError","Invalid macro name");
-        return;
-    }
+        return make_error_token(ctx->line_num,"Unknown macro name");
+
     size_t j = ctx->k+1;
     if(!isalpha(src[j]) && src[j]!='_')
     {
         ctx->k = src_length - 1;
-        lexErr(ctx,"SyntaxError","Invalid macro name");
-        return;
+        return make_error_token(ctx->line_num,"Invalid macro name");
     }
     size_t begin = j;
     size_t end = begin;
@@ -253,22 +276,15 @@ void macro(lexer_ctx* ctx,token_vector* tokenlist)
     }
     size_t macro_name_length = end - begin + 1;
     token tok = resolve_macro(ctx, src + begin, macro_name_length);
-    if(tok.type == END_TOKEN)
-    {
-        ctx->k = src_length - 1;
-        snprintf(ctx->buffer, 200, "Unknown macro");
-        lexErr(ctx, "NameError", ctx->buffer);
-        return;
-    }
-    token_vector_push(tokenlist,tok);
     ctx->k = j;
+    return tok;
 }
-void comment(lexer_ctx* ctx,token_vector* tokenlist)
+token COMMENT(lexer* ctx)
 {
     bool multiline = false;
     bool foundEnd = false;
-    const char* src = ctx->source_code;
-    size_t src_length = ctx->srcLen;
+    const char* src = ctx->input;
+    size_t src_length = ctx->len;
 
     if(ctx->k+1 < src_length && src[ctx->k+1]=='-')
         multiline = true;
@@ -287,429 +303,369 @@ void comment(lexer_ctx* ctx,token_vector* tokenlist)
                 break;
             }
         }
-        else if(src[j] == '\n')
+        if(src[j] == '\n')
             ctx->line_num++;
+
     }
+    ctx->k = j;
     if(multiline && !foundEnd)
+        return make_error_token(orgLn,"Unable to find the end of multiline comment!");
+    return lexer_get_token(ctx); // request a new token and return it
+}
+token HEX_LITERAL(lexer* ctx)
+{
+    ctx->k += 1;
+    size_t j = ctx->k+1;
+    token i;
+    size_t src_length = ctx->len;
+    const char* src = ctx->input;
+    size_t digits_len = 0;
+    char buffer[17] = {0}; // max 16 hex digits allowed (+1 for NULL character)
+
+    while(j < src_length && digits_len < 16 )
     {
-        ctx->k = src_length - 1;
-        ctx->line_num = orgLn;
-        lexErr(ctx,"SyntaxError","Unable to find the end of multiline comment!");
-        return;
+        char c = src[j];
+        if(c>='0' && c<='9')
+            buffer[digits_len++] = c;
+        else if(c>='a' && c<='z')
+            buffer[digits_len++] = c;
+        else
+            break;
+        j+=1;
+
     }
     ctx->k = j-1;
+    
+    if(digits_len == 1 || digits_len == 2) //byte
+    {
+        if(digits_len == 1)
+        { buffer[1] = buffer[0]; buffer[0] = '0'; digits_len = 2;}
+        i.type = BYTE_TOKEN;
+        i.ln = ctx->line_num;
+        i.content = alloc_str(ctx->arena, buffer, 3);
+        return i;
+    }
+    else if(digits_len >= 3 && digits_len <= 8)//int32
+    {
+        i.type = NUM_TOKEN;
+        i.ln = ctx->line_num;
+        i.content = strdup("10"); // IMPORTANT int64_to_str(hex_to_int32(b.arr));
+        return i;
+    }
+    else if(digits_len > 8 &&  digits_len <= 16)//int64
+    {
+        i.type = NUM_TOKEN;
+        i.ln = ctx->line_num;
+        i.content = strdup("10"); // IMPORTANT int64_to_str(hex_to_int64(b.arr));
+        return i;
+    }
+    return make_error_token(ctx->line_num,"Invalid Syntax");
+
 }
-void numeric(lexer_ctx* ctx,token_vector* tokenlist)
+token NUMERIC(lexer* ctx)
 {
-    const char* src = ctx->source_code;
-    size_t src_length = ctx->srcLen;
+    const char* src = ctx->input;
+    size_t src_length = ctx->len;
     char c = src[ctx->k];
+    
     //hex literal
     if(c == '0' && ctx->k != src_length-1 && src[ctx->k+1] == 'x')
-    {
-        ctx->k += 1;
-        size_t j = ctx->k+1;
-        dyn_str b;
-        dyn_str_init(&b);
-        token i;
-        while(j < src_length)
-        {
-            c = src[j];
-            if(c>='0' && c<='9')
-                dyn_str_push(&b,c);
-            else if(c>='a' && c<='z')
-                dyn_str_push(&b,c);
-            else
-                break;
-            j+=1;
+        return HEX_LITERAL(ctx);
 
-        }
-        if(b.length == 1 || b.length == 2) //byte
-        {
-            if(b.length == 1)
-                dyn_str_prepend(&b,"0");
-            i.type = BYTE_TOKEN;
-            i.ln = ctx->line_num;
-            i.content = b.arr;
-            token_vector_push(tokenlist,i);
-        }
-        else if(b.length >= 3 && b.length<=8)//int32
-        {
-            i.type = NUM_TOKEN;
-            i.ln = ctx->line_num;
-            i.content = int64_to_str(hex_to_int32(b.arr));
-            free(b.arr);
-            token_vector_push(tokenlist,i);
-        }
-        else if(b.length>8 &&  b.length <= 16)//int64
-        {
-            i.type = NUM_TOKEN;
-            i.ln = ctx->line_num;
-            i.content = int64_to_str(hex_to_int64(b.arr));
-            free(b.arr);
-            token_vector_push(tokenlist,i);
-        }
-        else
-        {
-            lexErr(ctx,"SyntaxError","Invalid Syntax");
-            return;
-        }
-        ctx->k = j-1;
-        return;
-    }
     size_t j = ctx->k + 1;
-    dyn_str t;
-    dyn_str_init(&t);
-    dyn_str_push(&t,c);
     bool decimal = false;
     bool exp = false;
     bool expSign = false;
-    while(j<src_length)
+    char buffer[51] = {c}; 
+    size_t digits_len = 1;
+    while(j<src_length && digits_len < 50)
     {
         if(!isdigit(src[j]) && src[j]!='.' && src[j]!='e' && src[j]!='-' && src[j]!='+')
-        {
-            --j;
             break;
-        }
         if(src[j]=='.')
         {
             if(decimal || exp)
-            {
-                --j;
                 break;
-            }
             decimal = true;
         }
         else if(src[j]=='e')
         {
             if(exp)
-            {
-                --j;
                 break;
-            }
             exp = true;
         }
         else if(src[j]=='+' || src[j]=='-')
         {
             if(expSign || !exp)
-            {
-                j = j-1;
                 break;
-            }
             expSign = true;
         }
-        dyn_str_push(&t, src[j]);
+        buffer[digits_len++] = src[j];
         j+=1;
     }
 
-    if(t.arr[t.length-1] =='e') //t.arr has length of atleast 1 so we are safe
+    if(buffer[digits_len - 1] =='e') //digits_len is atleast 1 so we are safe
     {
-        t.arr[t.length-1] = 0;
+        buffer[--digits_len] = 0;
         j-=1;
     }
-    token i;
-    i.content = t.arr;
-    if(!decimal && !exp)
-        i.type = NUM_TOKEN;
-    else
-        i.type = FLOAT_TOKEN;
-    i.ln = ctx->line_num;
-    token_vector_push(tokenlist,i);
+    token i = {
+        .content = alloc_str(ctx->arena, buffer, digits_len),
+        .ln = ctx->line_num,
+        .type = (!decimal && !exp) ? NUM_TOKEN : FLOAT_TOKEN
+    };
     ctx->k = j;
+    return i;
 }
-void id(lexer_ctx* ctx,token_vector* tokenlist)
+token IDENTIFIER(lexer* ctx)
 {
-    const char* src = ctx->source_code;
-    size_t src_length = ctx->srcLen;
-    size_t j = ctx->k+1;
-    dyn_str t;
-    dyn_str_init(&t);
-    dyn_str_push(&t,src[ctx->k]);
-    while(j<src_length)
+    const char* src = ctx->input;
+    size_t src_length = ctx->len;
+    size_t j = ctx->k + 1;
+    size_t begin = ctx->k;
+    while(j < src_length && (isalpha(src[j]) || isdigit(src[j]) || src[j] == '_'))
+        j++;
+    ctx->k = j;
+    
+    size_t identifier_len = j - begin;   
+    token i = {.ln = ctx->line_num};
+    
+    if(iskeyword(src + begin, identifier_len, &i))
     {
-        if((j!=src_length-1 && src[j]==':' && src[j+1]==':'))
-        {
-            dyn_str_push(&t, ':');
-            dyn_str_push(&t, ':');   
-            j+=2;
-        }
-        else if(!isalpha(src[j]) && !isdigit(src[j]) && src[j]!='_')
-        {
-            --j;
-            break;
-        }
-        else
-        {
-            dyn_str_push(&t, src[j]);
-            ++j;
-        }
-    }
-    //printf("id: %s\n",t.arr);
-    token i;
-    if(iskeyword(t.arr))
-    {
-        if(strcmp(t.arr,"if") == 0 && ctx->k!=0 && tokenlist->size!=0)
-        {
-            if(tokenlist->arr[tokenlist->size-1].type == KEYWORD_TOKEN && strcmp(tokenlist->arr[tokenlist->size-1].content,"else") == 0)
-            {
-                free(t.arr);
-                free(tokenlist->arr[tokenlist->size-1].content);
-                tokenlist->arr[tokenlist->size-1].content = strdup("else if");
-                ctx->k = j;
-                return;
-            }
-        }
-        i.type = KEYWORD_TOKEN;
-        i.content = t.arr;
-        i.ln = ctx->line_num;
-    }
-    else if(strcmp(t.arr,"or") == 0 )
-    {
-        i.content = "or";
-        i.type = OP_TOKEN;
-        i.ln = ctx->line_num;
-        free(t.arr);
-    }
-    else if(strcmp(t.arr,"and") == 0)
-    {
-        i.content = "and";
-        i.type = OP_TOKEN;
-        i.ln = ctx->line_num;
-        free(t.arr);
-    }
-    else if(strcmp(t.arr,"is") == 0)
-    {
-        i.content = "is";
-        i.type = OP_TOKEN;
-        i.ln = ctx->line_num;
-        free(t.arr);
-    }
-    else if(strcmp(t.arr,"true") == 0 || strcmp(t.arr,"false") == 0)
-    {
-        i.content = t.arr;
-        i.type = BOOL_TOKEN;
-        i.ln = ctx->line_num;
     }
     else
     {
         i.type = ID_TOKEN;
-        i.content = t.arr;
-        i.ln = ctx->line_num;
+        i.content = arena_alloc(ctx->arena, sizeof(char)* (identifier_len + 1));
+        memcpy(i.content,src + begin, identifier_len);
+        i.content[identifier_len] = 0;
     }
-    token_vector_push(tokenlist,i);
-    ctx->k = j;
+    return i;
 }
-
-token_vector tokenize(lexer_ctx* ctx,const zuko_src* src,bool printErr,size_t root_idx,size_t startidx)
+token lexer_get_token(lexer* ctx)
 {
-    token_vector tokenlist;
-    token_vector_init(&tokenlist);
-    if(root_idx >= src->files.size)
+    if(ctx->reuse_peeked)
     {
-        ctx->had_error = true;
-        ctx->errmsg = "root_idx out of range!";
-        return tokenlist;
+        ctx->reuse_peeked = false;
+        ctx->k = ctx->peeked_idx;
+        ctx->line_num = ctx->peeked_line_num;
+        return ctx->peeked;
     }
-    ctx->filename = src->files.arr[root_idx];
-    ctx->source_code = src->sources.arr[root_idx];
-    ctx->srcLen = strlen(ctx->source_code);
-    ctx->print_error = printErr;
-    ctx->had_error = false;
-    ctx->errmsg = NULL;
-    if(startidx == 0)
-        ctx->line_num = 1;
-    else
+    while(true)
     {
-        ctx->line_num = 1;
-        for(size_t i = 0; i<startidx; i++)
-        {
-            if(ctx->source_code[i] == '\n')
-                ctx->line_num++;
-        }
-    }
-    ctx->k = startidx;
-    char c;
-
-
-    while(!ctx->had_error && ctx->k < ctx->srcLen)
-    {
-        c = ctx->source_code[ctx->k];
-        if(c=='"')
-            str(ctx, &tokenlist);
+        if(ctx->k >= ctx->len)
+            return make_token(END_TOKEN, "end",0);
+        char c = ctx->input[ctx->k];
+        if(c == '"')
+            return STRING(ctx);
         else if(c=='@')
-        {
-            macro(ctx,&tokenlist);
-            continue;
-        }
+            return MACRO(ctx);
         else if(c=='#')
-            comment(ctx, &tokenlist);
+            return COMMENT(ctx);
         else if(isdigit(c))
-            numeric(ctx,&tokenlist);
-        else if(c=='>' || c=='<')
         {
-            if(ctx->k+1 < ctx->srcLen && ctx->source_code[ctx->k+1]=='=')
-            {
-                if(c == '<')
-                    token_vector_push(&tokenlist,make_token(OP_TOKEN,"<=",ctx->line_num));
-                else
-                    token_vector_push(&tokenlist,make_token(OP_TOKEN,">=",ctx->line_num));
-                ctx->k++;
-            }
-            else if(c=='<' && ctx->k+1<ctx->srcLen &&  ctx->source_code[ctx->k+1]=='<')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"<<",ctx->line_num));
-                ctx->k+=1;
-            }
-            else if(c=='>' && ctx->k+1 < ctx->srcLen && ctx->source_code[ctx->k+1]=='>')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,">>",ctx->line_num));
-                ctx->k+=1;
-            }
-            else
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,((c == '>' ? ">" : "<")),ctx->line_num));
+            return NUMERIC(ctx);
+        }
+        else if(c == '<' && ctx->k+1 < ctx->len && ctx->input[ctx->k+1] == '=')
+        {
+            ctx->k += 2;
+            return make_token(LTE_TOKEN,"<=",ctx->line_num);
+        }
+        else if(c == '<' && ctx->k+1 < ctx->len && ctx->input[ctx->k+1] == '<')
+        {
+            ctx->k += 2;
+            return make_token(LSHIFT_TOKEN,"<<",ctx->line_num);
+        }
+        else if(c == '>' && ctx->k+1 < ctx->len && ctx->input[ctx->k+1] == '=')
+        {
+            ctx->k += 2;
+            return make_token(GTE_TOKEN,">=",ctx->line_num);
+        }
+        else if(c == '>' && ctx->k+1 < ctx->len && ctx->input[ctx->k+1] == '>')
+        {
+            ctx->k += 2;
+            return make_token(RSHIFT_TOKEN,">>",ctx->line_num);
+        }
+        else if(c == '<')
+        {
+            ctx->k++;
+            return make_token(LT_TOKEN,"<",ctx->line_num);
+        }
+        else if(c == '>')
+        {
+            ctx->k++;
+            return make_token(GT_TOKEN,">",ctx->line_num);
         }
         else if(c=='.')
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,("."),ctx->line_num));        
-        else if(c=='+' || c=='-')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1]=='=')
-            {
-                if(c == '+')
-                    token_vector_push(&tokenlist,make_token(OP_TOKEN,"+=",ctx->line_num));
-                else
-                    token_vector_push(&tokenlist,make_token(OP_TOKEN,"-=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,((c == '+') ? "+" : "-"),ctx->line_num));
+            ctx->k++;
+            return make_token(DOT_TOKEN,".",ctx->line_num);
         }
-        else if(c=='/')
+        else if(c == '+' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"/=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"/",ctx->line_num));
+            ctx->k += 2;
+            return make_token(ADD_EQ_TOKEN,"+=",ctx->line_num);
         }
-        else if(c=='*')
+        else if(c == '-' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"*=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            char* char_to_str(char ch);
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"*",ctx->line_num));
+            ctx->k += 2;
+            return make_token(SUB_EQ_TOKEN,"-=",ctx->line_num);
         }
-        else if(c=='%')
+        else if(c == '+')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"%=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"%",ctx->line_num));
+            ctx->k++;
+            return make_token(ADD_TOKEN,"+",ctx->line_num);
         }
-        else if(c=='^')
+        else if(c == '-')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"^=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"^",ctx->line_num));
+            ctx->k++;
+            return make_token(SUB_TOKEN,"-",ctx->line_num);
         }
-        else if(c=='&')
+        else if(c == '/' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"&=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"&",ctx->line_num));
+            ctx->k += 2;
+            return make_token(DIV_EQ_TOKEN,"/=",ctx->line_num);
         }
-        else if(c=='|')
+        else if(c == '/')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"|=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            char* char_to_str(char ch);
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"|",ctx->line_num));
+            ctx->k++;
+            return make_token(DIV_TOKEN,"/",ctx->line_num);
         }
-        else if(c=='~')
+        else if(c == '*' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"~=",ctx->line_num));
-                ctx->k+=2;
-                continue;
-            }
-            token_vector_push(&tokenlist,make_token(OP_TOKEN,"~",ctx->line_num));
+            ctx->k += 2;
+            return make_token(MUL_EQ_TOKEN,"*=",ctx->line_num);
         }
-        else if(c=='!')
+        else if(c == '*')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1] == '=')
-            {
-                ctx->k+=1;
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"!=",ctx->line_num));
-            }
-            else
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,"!",ctx->line_num));
+            ctx->k++;
+            return make_token(MUL_TOKEN,"*",ctx->line_num);
         }
-        else if(c=='=')
+        else if(c == '%' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
         {
-            if(ctx->k!=ctx->srcLen-1 && ctx->source_code[ctx->k+1]=='=')
-            {
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,("=="),ctx->line_num));
-                ctx->k+=1;
-            }
-            else
-                token_vector_push(&tokenlist,make_token(OP_TOKEN,("="),ctx->line_num));  
+            ctx->k += 2;
+            return make_token(MOD_EQ_TOKEN,"%=",ctx->line_num);
         }
-        else if(c=='(')
-            token_vector_push(&tokenlist,make_token(LParen_TOKEN,"(",ctx->line_num));
-        else if(c==')')
-            token_vector_push(&tokenlist,make_token(RParen_TOKEN,")",ctx->line_num));
-        else if(c=='[')
-            token_vector_push(&tokenlist,make_token(BEGIN_LIST_TOKEN,"[",ctx->line_num));
-        else if(c==']')
-            token_vector_push(&tokenlist,make_token(END_LIST_TOKEN,"]",ctx->line_num));
-        else if(c=='{')
-            token_vector_push(&tokenlist,make_token(L_CURLY_BRACKET_TOKEN,"{",ctx->line_num));
-        else if(c=='}')
-            token_vector_push(&tokenlist,make_token(R_CURLY_BRACKET_TOKEN,"}",ctx->line_num));
+        else if(c == '%')
+        {
+            ctx->k++;
+            return make_token(MOD_TOKEN,"%",ctx->line_num);
+        }
+        else if(c == '^')
+        {
+            ctx->k++;
+            return make_token(BITWISE_XOR_TOKEN,"^",ctx->line_num);
+        }
+        else if(c == '&')
+        {
+            ctx->k++;
+            return make_token(BITWISE_AND_TOKEN,"&",ctx->line_num);
+        }
+        else if(c == '~')
+        {
+            ctx->k++;
+            return make_token(COMPLEMENT_TOKEN,"~",ctx->line_num);
+        }
+        else if(c == '!' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
+        {
+            ctx->k += 2;
+            return make_token(NOT_EQUAL_OP_TOKEN,"!=",ctx->line_num);
+        }
+        else if(c == '!')
+        {
+            ctx->k++;
+            return make_token(NOT_TOKEN,"!",ctx->line_num);
+        }
+        else if(c == '=' && ctx->k + 1 < ctx->len && ctx->input[ctx->k+1] == '=')
+        {
+            ctx->k += 2;
+            return make_token(EQUAL_OP_TOKEN,"==",ctx->line_num);
+        }
+        else if(c == '=')
+        {
+            ctx->k++;
+            return make_token(EQ_TOKEN,"=",ctx->line_num);
+        }
+        else if(c=='(' && ++ctx->k)
+            return make_token(LParen_TOKEN,"(",ctx->line_num);
+        else if(c==')' && ++ctx->k)
+            return make_token(RParen_TOKEN,")",ctx->line_num);
+        else if(c=='[' && ++ctx->k)
+            return make_token(BEGIN_LIST_TOKEN,"[",ctx->line_num);
+        else if(c==']' && ++ctx->k)
+            return make_token(END_LIST_TOKEN,"]",ctx->line_num);
+        else if(c=='{' && ++ctx->k)
+            return make_token(L_CURLY_BRACKET_TOKEN,"{",ctx->line_num);
+        else if(c=='}' && ++ctx->k)
+            return make_token(R_CURLY_BRACKET_TOKEN,"}",ctx->line_num);
         else if(isalpha(c) || c=='_')
-            id(ctx,&tokenlist);
-        else if(c==',')
-            token_vector_push(&tokenlist,make_token(COMMA_TOKEN,",",ctx->line_num));
-        else if(c==':')
-            token_vector_push(&tokenlist,make_token(COLON_TOKEN,":",ctx->line_num));
-        else if(c=='\n' )
+            return IDENTIFIER(ctx);
+        else if(c==',' && ++ctx->k)
+            return make_token(COMMA_TOKEN,",",ctx->line_num);
+        else if(c==':' && ctx->k + 1 < ctx->len && ctx->input[ctx->k + 1] == ':')
         {
-            token_vector_push(&tokenlist,make_token(NEWLINE_TOKEN,"\n",ctx->line_num));
+            ctx->k += 2;
+            return make_token(NAMESPACE_MEMB_TOKEN,"::",ctx->line_num);
+        }
+        else if(c==':' && ++ctx->k)
+            return make_token(COLON_TOKEN,":",ctx->line_num);
+        else if(c=='\n' && ++ctx->k)
+        {
             ctx->line_num++;
+            ctx->col_offset = ctx->k;
+            return make_token(NEWLINE_TOKEN,"\n",ctx->line_num);
         }
         else if(c=='\t' || c==' ' || c=='\r')
-           ; //do nothing
+            ctx->k++; //do nothing
         else
         {
-            //error;
             snprintf(ctx->buffer,200, "Illegal character %c (ascii %d)",c,c);
-            lexErr(ctx,"SyntaxError",ctx->buffer);
-            return tokenlist;
+            return make_error_token(ctx->line_num,ctx->buffer);
         }
-        ctx->k+=1;
     }
-    if(ctx->had_error)
-      return tokenlist;
-    return tokenlist;
+    return make_token(END_TOKEN, "$", 0);
 }
+token lexer_peek_token(lexer* ctx)
+{
+    if(ctx->reuse_peeked)
+        return ctx->peeked;
+    size_t oldk = ctx->k;
+    size_t old_linenum = ctx->line_num;
+    ctx->peeked = lexer_get_token(ctx);
+    ctx->reuse_peeked = true;
+    ctx->peeked_idx = ctx->k; //next token starts from here
+    ctx->k = oldk;
+    ctx->peeked_line_num = ctx->line_num;
+    ctx->line_num = old_linenum;
+    
+    return ctx->peeked;
+}
+void lexer_move_past_peeked(lexer *ctx)
+{
+    ctx->k = ctx->peeked_idx;
+    ctx->line_num = ctx->peeked_line_num;
+    ctx->reuse_peeked = false;
+}
+void lexer_set_source(lexer* ctx, const char* src)
+{
+    ctx->input = src;
+    ctx->line_num = 1;
+    ctx->len = strlen(src);
+    ctx->k = 0;
+    ctx->reuse_peeked = false;
+    ctx->col_offset = 0;
+}
+/*void lexer_reset(lexer* ctx, const char* src, size_t len, size_t start, size_t line_num)
+{
+    ctx->input = src;
+    ctx->line_num = line_num;
+    ctx->len = len;
+    ctx->k = start;
+    ctx->reuse_peeked = false;
+    ctx->col_offset = 0;
+}
+
+void lexer_cleanup(lexer* ctx)
+{
+    free(ctx);
+}*/

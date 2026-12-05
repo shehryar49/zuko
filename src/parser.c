@@ -1,2067 +1,1214 @@
-#include "parser.h"
-#include "ast.h"
-#include "dyn-str.h"
 #include "lexer.h"
-#include "repl.h"
-#include <string.h>
-#include "nodeptr_vec.h"
-#include "ptr-vector.h"
-#include "refgraph.h"
+#include "parser.h"
 #include "str-vec.h"
-#include "token-vector.h"
 #include "token.h"
 #include "zuko-src.h"
-#include "convo.h"
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <ctype.h>
 #include <errno.h>
-#ifdef _WIN32
-    #include <io.h>
-    #include <fcntl.h>
-#else
-    #include <unistd.h>
-#endif
+
+// This parser is not fully fault tolerant 
+// It just doesn't call exit(1) on any error
+// On error, it returns control to the caller
+// To make it fully fault tolerant, an 'error' node can be added and returned 
+// instead of returning NULL on error
+
+#define PARSER_SHIFT(x,y) Node* x = (Node*)y(ctx); \
+if(!x) \
+    return NULL;
+
+#define PARSER_SHIFT_ASSIGN_RETVAL(x,y) x = y(ctx); \
+if(!x) \
+    return NULL;
 
 
-Node* new_node(NodeType type,const char* val)
-{
-  Node* p = malloc(sizeof(Node));
-  if(!p)
-  {
-    printf("parser_ctx: Error allocating memory for AST!\n");
-    exit(1);
-  }
-  p->val = (char*)val;
-  p->type = type;
-  nodeptr_vector_init(&p->childs);
-  return p;
-}
-void add_child(Node* ast,Node* ptr)
-{
-    nodeptr_vector_push(&(ast->childs),ptr);
-}
-void strip_newlines(token* tokens,int* begin,int* end)
-{
-    while(*end >= *begin && tokens[*begin].type==NEWLINE_TOKEN )
-        *begin+=1; 
-    while(*end >= *begin && tokens[*end].type==NEWLINE_TOKEN )
-        *end-=1;
-}
-char* merge_str(const char* str1,const char* str2)
-{
-    size_t len1 = strlen(str1);
-    size_t len2 = strlen(str2);
+#define PARSER_EXPECT(x) if((expect(x,ctx).type == ERROR_TOKEN) || ctx->had_error) \
+    return NULL;
 
-    char* result = (char*)malloc(sizeof(char)*(len1+len2+1));
-
-    memcpy(result,str1,len1);
-    memcpy(result+len1,str2,len2);
-    result[len1+len2] = 0;
-    return result;
-}
-//Function to find match for tokens like '(' '[' '{'
-int match_token(int k,int endidx,token_type end,token* tokens)
-{
-    token_type start = tokens[k].type;
-    int ignore = 0;
-    while(k<=endidx)
-    {
-        if(tokens[k].type  == start)
-            ignore+=1;
-        else if(tokens[k].type== end)
-        {
-            ignore-=1;
-            if(ignore==0)
-                return k;
-        }
-        k+=1;
-    }
-    return -1;
-}
-int match_token_right(int k,int begin,token_type end,token* tokens)
-{
-    token_type start = tokens[k].type;
-    
-    int ignore = 0;
-    while(k>=begin)
-    {
-        if(tokens[k].type == start)
-            ignore+=1;
-        else if(tokens[k].type == end)
-        {
-            ignore-=1;
-            if(ignore==0)
-                return k;
-        }
-        k-=1;
-
-    }
-    return -1;
-}
-
-int find_token(token t,int start,int end,token* tokens)
-{
-   while(start<=end)
-   {
-     if(tokens[start].type==t.type && strcmp(tokens[start].content,t.content) == 0)
-       return start;
-     start+=1;
-   }
-   return -1;
-}
-
-const char* NodeTypeNames[] =
-{
-  "declare",
-  "import",
-  "importas",
-  "assign",
-  "memb",
-  "WHILE",
-  "DOWHILE",
-  "FOR",
-  "DFOR",
-  "decl",//used with FOR loop to tell if loop control variable should be
-  //declared or not
-  //i.e for(var i=0 to 10 step 1)
-  "nodecl",
-  "FOREACH",
-  "NAMESPACE",
-  "IF",
-  "IFELSE",
-  "IFELIF",
-  "IFELIFELSE",
-  "THROW",
-  "TRYCATCH",
-  "FUNC",
-  "CORO",
-  "CLASS",
-  "EXTCLASS",
-  "RETURN",
-  "EOP", //end of "program", also marks the end of tree
-  "YIELD",
-  "BREAK",
-  "CONTINUE",
-  "call",
-  "args",
-  "line",
-  "gc",
-  "file",
-  "end",
-  "add",
-  "sub",
-  "mul",
-  "div",
-  "mod",
-  "XOR",
-  "lshift",
-  "rshift",
-  "bitwiseand",
-  "bitwiseor",
-  "AND",
-  "OR",
-  "IS",
-  "lt",
-  "gt",
-  "lte",
-  "gte",
-  "equal",
-  "noteq",
-  "neg",
-  "complement",
-  "NOT",
-  "index",
-  "dict",
-  "list",
-  "NUM",
-  "FLOAT",
-  "NIL",
-  "STR",
-  "BOOL",
-  "BYTE",
-  "ID",
-  "conditions"
-};
-
-void delete_ast(Node* ast)
-{
-    if(!ast)
-        return;
-    for(size_t k = 0;k<ast->childs.size;k+=1)
-        delete_ast(ast->childs.arr[k]);
-    nodeptr_vector_destroy(&ast->childs);
-    //if(ast->type == id_node)
-    //    printf("freeing %s\n",ast->val);
-    if(ast->type == line_node || ast->type == declare_node || ast->type == num_node || ast->type == str_node || ast->type == float_node || ast->type == id_node || ast->type == bool_node || ast->type == byte_node)
-        free((void*)ast->val);
-    free(ast);
-}
-
-//For debugging purposes
-/*const char* Strtoken_types[] =
-{
-  "id",
-  "string",
-  "num",
-  "float",
-  "keyword",
-  "comma",
-  "colon",
-  "L_CURLY_BRACKET_TOKEN",// {
-  "R_CURLY_BRACKET_TOKEN",// }
-  "LParen_TOKEN",// (
-  "RParen_TOKEN",// )
-  "BEGIN_LIST_TOKEN",// [
-  "END_LIST_TOKEN",// ]
-  "op",
-  "newline",
-  "byte",
-  "bool",
-  "EOP"
-};
-*/
-// Function to print AST in tablular form
-void print_ast(Node* n,int spaces)
-{
-   if(!n)
+#define PARSER_EXPECT_RET_VOID(x) if( (expect(x,ctx).type == ERROR_TOKEN) || ctx->had_error) \
     return;
-   printf("|%s %s\n",NodeTypeNames[(int)n->type],n->val);
-   spaces+=2;
-   for(size_t k=0;k<(n->childs.size);k+=1)
-   {
-        for(int j=0;j<spaces;j++)
-           fputc(' ',stdout);
-        print_ast(n->childs.arr[k],spaces);
-   }
-}
-int find_token_consecutive(token t,int start,int end,token* tokens)
+
+#define PARSER_STORE_EXPECT(x,y) token x = expect(y,ctx); \
+if(x.type == ERROR_TOKEN || ctx->had_error) \
+    return NULL;
+
+#define PARSER_GET_TOKEN(x) x = lexer_get_token(&ctx->lexer); \
+if(x.type == ERROR_TOKEN) PARSE_ERROR(x.content)
+
+
+
+#define PARSER_PEEK_TOKEN(x) x = lexer_peek_token(&ctx->lexer); \
+if(x.type == ERROR_TOKEN) PARSE_ERROR(x.content)
+
+#define PARSER_CONSUME_PEEKED() lexer_move_past_peeked(&ctx->lexer);
+
+#define PARSE_ERROR(x) {generate_parse_error(ctx, x); \
+    return NULL;}
+
+#define CREATE_NODE_OOM_ERROR(x) if(!x) PARSE_ERROR("OOM during Node allocation")
+
+
+
+parser* parser_init(zuko_src* src)
 {
-    for(int k=start;k<=end;k+=1)
-    {
-        if(tokens[k].type==t.type && strcmp(tokens[k].content,t.content) == 0)
-            return k;
-        else if(tokens[k].type== NEWLINE_TOKEN)
-            ;
-        else
-            return -1;
-    }
-    return -1;
-}
-bool atGlobalLevel(parser_ctx* ctx)
-{
-    return (!ctx->infunc && !ctx->inclass && !ctx->inloop
-        && !ctx->inif && !ctx->inelif && !ctx->inelse && !ctx->intry && !ctx->incatch);
-}
-bool isValidCtxForFunc(parser_ctx* ctx)
-{
-    return (!ctx->infunc  && !ctx->inloop
-        && !ctx->inif && !ctx->inelif && !ctx->inelse && !ctx->intry && !ctx->incatch);
-}
-parser_ctx* create_parser_context(zuko_src* p)
-{
-    parser_ctx* ctx = malloc(sizeof(parser_ctx));
-    
-    str_vector_init(&ctx->prefixes);
-    str_vector_push(&ctx->prefixes,"");
-    ctx->reference_graph = &p->ref_graph;
-    ctx->files = &p->files;
-    ctx->sources = &p->sources;
-    ctx->filename = p->files.arr[0];
-    ctx->curr_sym = ".main";
-    ctx->inclass = false;
-    ctx->infunc = false;
-    ctx->inloop = false;
-    ctx->inif = false;
-    ctx->inelif = false;
-    ctx->inelse = false;
-    ctx->intry = false;
-    ctx->incatch = false;
-    ctx->found_yield = false;
-    str_vector v;
-    str_vector_init(&v);
-    refgraph_emplace(ctx->reference_graph,strdup(".main"),v);
+    parser* ctx = malloc(sizeof(parser));
+    ctx->filename = src->files.arr[0];
+    ctx->src = src;
+    ctx->buffer[0] = 0;
+    ctx->had_error = false;
+    arena_init(&ctx->arena, 4096);
+    lexer_set_source(&ctx->lexer, src->sources.arr[0]);
+    ctx->lexer.arena = &ctx->arena;
+    ctx->namespace_name = NULL;
+    ctx->curr_sym = ".root";
     return ctx;
 }
-
-void parseError(parser_ctx* ctx,const char* type,const char* msg)
+void parser_cleanup(parser* ctx)
 {
-    fprintf(stderr,"\nFile %s\n",ctx->filename);
-    fprintf(stderr,"%s at line %zu\n",type,ctx->line_num);
+    arena_destroy(&ctx->arena);
+    free(ctx);
+}
+Node* parser_build_tree(parser* ctx)
+{
+    Node* tree = (Node*)program(ctx);
+    return tree;
+}
 
-    int idx = str_vector_search(ctx->files,ctx->filename);
-    const char* source_code = ctx->sources->arr[idx];
+void parser_prettyprint_error(parser* ctx)
+{
+    if(!ctx->had_error)
+        return;
+    fprintf(stderr,"\nFile %s\n",ctx->filename);
+    fprintf(stderr,"SyntaxError at line %zu\n",ctx->lexer.line_num);
+    fprintf(stderr,"%s\n",ctx->error_line);
+    fprintf(stderr,"%s\n",ctx->error_message);
+}
+static inline void generate_parse_error(parser* ctx, const char* msg)
+{
+    int idx = str_vector_search(&(ctx->src->files),ctx->filename);
+    const char* source_code = ctx->src->sources.arr[idx];
     size_t l = 1;
     size_t k = 0;
-    while(source_code[k]!=0 && l<=ctx->line_num)
+    int m = 0;
+    while(source_code[k] && l <= ctx->lexer.line_num)
     {
         if(source_code[k]=='\n')
             l+=1;
-        else if(l==ctx->line_num)
-        {
-            fputc(source_code[k],stderr);
-        }
+        else if(l == ctx->lexer.line_num && m < 1023)
+            ctx->error_line[m++] = source_code[k];
         k+=1;
     }
-    puts("");
-    fprintf(stderr,"%s\n",msg);
-    if(REPL_MODE)
-        repl();
-    exit(1);
+    ctx->error_line[m] = 0;
+    strncpy(ctx->error_message, msg, sizeof(ctx->error_message));
+    ctx->had_error = true;
 }
 
-bool addSymRef(parser_ctx* ctx,const char* name)
+static inline token expect(token_type t,parser* ctx)
+{
+
+    token k = lexer_peek_token(&ctx->lexer); 
+
+    extern const char* tokentype_to_content[];
+    if(t != k.type)
+    {
+        const char* expected = tokentype_to_content[(int)t];
+        const char* got = tokentype_to_content[k.type];
+        snprintf(ctx->buffer, 256, "Expected '%s' got '%s'",expected,got);
+        generate_parse_error(ctx, ctx->buffer);
+        token t;
+        t.type = ERROR_TOKEN;
+        return t;
+    }
+    lexer_move_past_peeked(&ctx->lexer);
+    return k; 
+}
+int newlines(parser* ctx)
+{
+    expect(NEWLINE_TOKEN,ctx);
+    if(ctx->had_error)
+        return 0;
+    int n = 1;
+    while(lexer_peek_token(&ctx->lexer).type == NEWLINE_TOKEN) //safe, PARSER_PEEK_TOKEN wrapper not needed here
+    {
+        lexer_get_token(&ctx->lexer);
+        n++;
+    }
+    return n;
+}
+int optional_newlines(parser* ctx)
+{
+    token t = lexer_peek_token(&ctx->lexer);
+    if(t.type == NEWLINE_TOKEN)
+        return newlines(ctx);
+    return 0;
+}
+Node* program(parser* ctx)
+{
+    // program -> block
+    token t;
+    PARSER_SHIFT(n, block);
+    PARSER_EXPECT(END_TOKEN);
+    return (Node*)n;
+}
+BlockNode* block(parser* ctx)
+{
+    // block -> optional_newlines (stmt optional_newlines)*
+
+    token t;
+    optional_newlines(ctx);
+    BlockNode* program = create_block_node(&ctx->arena);
+    CREATE_NODE_OOM_ERROR(program);
+    PARSER_PEEK_TOKEN(t);
+    while(t.type != R_CURLY_BRACKET_TOKEN && t.type != END_TOKEN)
+    {
+        PARSER_SHIFT(s,stmt);
+        block_add_stmt(program, s);
+        optional_newlines(ctx);
+        PARSER_PEEK_TOKEN(t);
+    }
+    return program;
+}
+Node* stmt(parser* ctx)
+{
+
+    lexer* lexer = &ctx->lexer;
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == VAR_TOKEN)
+    {
+        Node* p = var_stmt(ctx);
+        return p;
+    }
+    else if(t.type == IF_TOKEN)
+        return (Node*)if_stmt(ctx);
+    else if(t.type == WHILE_TOKEN)
+        return (Node*)while_stmt(ctx);
+    else if(t.type == DOWHILE_TOKEN)
+        return (Node*)dowhile_stmt(ctx);
+    else if(t.type == FOR_TOKEN)
+        return (Node*)for_stmt(ctx);
+    else if(t.type == FOREACH_TOKEN)
+        return (Node*)foreach_stmt(ctx);
+    else if(t.type == CLASS_TOKEN)
+        return (Node*)class_stmt(ctx);
+    else if(t.type == NAMESPACE_TOKEN)
+        return (Node*)namespace_stmt(ctx);
+    else if(t.type == FUNCTION_TOKEN)
+        return (Node*)func_stmt(ctx);
+    else if(t.type == RETURN_TOKEN)
+        return (Node*)return_stmt(ctx);
+    else if(t.type == THROW_TOKEN)
+    {
+        return (Node*)throw_stmt(ctx);
+    }
+    else if(t.type == BREAK_TOKEN) 
+    {
+        PARSER_CONSUME_PEEKED();
+        return (Node*)create_break_node(&ctx->arena, ctx->lexer.line_num);
+    }
+    else if(t.type == CONTINUE_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        return create_continue_node(&ctx->arena, ctx->lexer.line_num);
+    }
+    else if(t.type == IMPORT_TOKEN)
+        return (Node*)import_stmt(ctx);
+    else if(t.type == TRY_TOKEN)
+        return (Node*)trycatch_stmt(ctx);
+    
+    //
+    ctx->prepend_error_message = "Line is neither a valid stmt nor an expression,  ";
+    Node* e = expr(ctx);
+
+    if(!e)
+    {
+        return NULL;
+    }
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == EQ_TOKEN || t.type == ADD_EQ_TOKEN || t.type == SUB_EQ_TOKEN || t.type == DIV_EQ_TOKEN || t.type == MUL_EQ_TOKEN)
+        return assign_stmt(ctx,e); 
+    else if(e->type == call_node) //some function call
+        return e;
+
+    PARSE_ERROR("Unknown statement");
+}
+Node* var_stmt(parser* ctx)
+{
+    // var_stmt -> VAR ID EQ expr
+    PARSER_EXPECT(VAR_TOKEN);
+    PARSER_STORE_EXPECT(id_token,ID_TOKEN);
+    char* identifier = id_token.content;
+    PARSER_EXPECT(EQ_TOKEN);
+    PARSER_SHIFT(e, expr);
+    VarNode* stmt = create_var_node(&ctx->arena, identifier, e, ctx->lexer.line_num);
+    return (Node*)stmt;
+
+}
+TryCatchNode* trycatch_stmt(parser* ctx)
+{
+    // trycatch_stmt -> TRY optional_newlines LCB block RCB CATCH LPAREN ID RPAREN optional_newlines LCB block RCB 
+
+    PARSER_EXPECT(TRY_TOKEN);
+    optional_newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(try_block, block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    PARSER_EXPECT(CATCH_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_STORE_EXPECT(id_token, ID_TOKEN)
+    char* id = id_token.content;
+    PARSER_EXPECT(RParen_TOKEN);
+    optional_newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(catch_block, block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+
+    TryCatchNode* t = create_trycatch_node(&ctx->arena, id, (BlockNode*)try_block, (BlockNode*)catch_block, ctx->lexer.line_num);
+    CREATE_NODE_OOM_ERROR(t);
+    return t;
+}
+
+static inline bool add_sym_ref(parser* ctx, const char* name)
 {
     /* adds edge from curr_sym to name, indicating curr symbol uses name*/
     if(name == ctx->curr_sym) // no self loops
         return false;
-    if(!refgraph_getref(ctx->reference_graph,name))
+    
+    if(!refgraph_getref(&ctx->src->ref_graph, name))
         return false;
-    str_vector* neighbours = refgraph_getref(ctx->reference_graph,ctx->curr_sym);
+    str_vector* neighbours = refgraph_getref(&ctx->src->ref_graph, ctx->curr_sym);
     if(str_vector_search(neighbours,name) == -1)
         str_vector_push(neighbours,strdup(name));
     return true;
 }
-int find_op(const char* prec[5][7],int i,const char* op)
+ReturnNode* return_stmt(parser* ctx)
 {
-    int j = 0;
-    while(prec[i][j] != NULL)
-    {
-        if(strcmp(prec[i][j],op) == 0)
-            return j;
-        j+=1;
-    }
-    return -1;
+    // return_stmt -> RETURN expr
+    PARSER_EXPECT(RETURN_TOKEN);
+    PARSER_SHIFT(e, expr);
+    ReturnNode* r = create_return_node(&ctx->arena, e, ctx->lexer.line_num);
+    CREATE_NODE_OOM_ERROR(r);
+    return r;
+}
+ThrowNode* throw_stmt(parser* ctx)
+{
+    // throw_stmt -> THROW expr
+    PARSER_EXPECT(THROW_TOKEN);
+    PARSER_SHIFT(e, expr);
+    ThrowNode* r = create_throw_node(&ctx->arena, e, ctx->lexer.line_num);
+    CREATE_NODE_OOM_ERROR(r);
+    return r;
 }
 
-Node* parseExpr(parser_ctx* ctx,token* tokens,int begin,int end)
-{   
-    if(begin > end)
-        parseError(ctx,"SyntaxError","Invalid Syntax");
-    size_t tokens_size = end - begin + 1;
-
-    Node* ast = NULL;
-    if(tokens_size==1)
+static FileNode* import_file_ast(parser* ctx, char* filename)
+{
+    FILE* fp = fopen(filename,"rb");
+    if(!fp)
     {
-        if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"nil")==0 )
-        {
-            ast = new_node(nil_node,NULL);
-            return ast;
-        }
-        else if(tokens[begin].type== BOOL_TOKEN )
-        {
-            ast = new_node(bool_node,strdup(tokens[begin].content));
-            return ast;
-        }
-        else if(tokens[begin].type == ID_TOKEN)
-        {
-            bool done = false;
-            for(size_t i = 1;i <= ctx->prefixes.size; i++)
-            {
-                size_t idx = ctx->prefixes.size - i;
-                char* tmp = merge_str(ctx->prefixes.arr[idx],tokens[begin].content);
-                if((done = addSymRef(ctx,tmp)))
-                {
-                    free(tmp);
-                    break;
-                }
-                free(tmp);
-            }
-            ast = new_node(id_node,strdup(tokens[begin].content));
-            return ast;
-        }
-        else if(tokens[begin].type == NUM_TOKEN && is_int32(tokens[begin].content))
-        {
-            ast = new_node(num_node,strdup(tokens[begin].content));//int32
-            return ast;
-        }
-        else if(tokens[begin].type == BYTE_TOKEN)
-        {
-            ast = new_node(byte_node,strdup(tokens[begin].content));
-            return ast;
-        }
-        else if(tokens[begin].type == STRING_TOKEN)
-        {
-            ast = new_node(str_node,strdup(tokens[begin].content));
-            return ast;
-        }
-        else if(tokens[begin].type== FLOAT_TOKEN || tokens[begin].type== NUM_TOKEN)
-        {
-            if(tokens[begin].type == FLOAT_TOKEN)
-                ast = new_node(float_node,strdup(tokens[begin].content));
-            else if(tokens[begin].type == NUM_TOKEN)//int64
-                ast = new_node(num_node,strdup(tokens[begin].content));
-            return ast;
-        }
-        parseError(ctx,"SyntaxError","Invalid Syntax");
+        generate_parse_error(ctx, strerror(errno));
+        return NULL;
     }
-
-
-    /////////
-    //Following precdence is in reverse order
-    static const char* prec[5][7] = {{"and","or","is",NULL},{"<",">","<=",">=","==","!=",NULL},{"<<",">>","&","|","^",NULL},{"+","-",NULL},{"/","*","%",NULL}};
-    static NodeType op_node_types[5][7] = {
-            {and_node,or_node,is_node},
-            {lt_node,gt_node,lte_node,gte_node,equal_node,noteq_node},
-            {lshift_node,rshift_node,bitwiseand_node,bitwiseor_node,xor_node},
-            {add_node,sub_node},
-            {div_node,mul_node,mod_node}
-    };
-    static int l = 5;
-    int k = tokens_size-1;
+    fseek(fp,0,SEEK_END);
+    size_t len = ftell(fp);
+    rewind(fp);
+    char* text = malloc(sizeof(char) * (len + 1) );
+    fread(text, 1, len, fp);
+    text[len] = 0;
+    fclose(fp);
     
-    for(int i=0;i<l;++i)
-    {
-        //vector<string>& op_set = prec[i];
-        k = end;;
-        int m = 0;
-        size_t size_max = -1;
-        while(k >=begin)
-        {
-
-        if(tokens[k].type== RParen_TOKEN)
-        {
-            int i = match_token_right(k,begin,LParen_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k = i;
-        }
-        else if(tokens[k].type== END_LIST_TOKEN)
-        {
-            int i = match_token_right(k,begin,BEGIN_LIST_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k=i;
-        }
-        else if(tokens[k].type== R_CURLY_BRACKET_TOKEN)
-        {
-            int i = match_token_right(k,begin,L_CURLY_BRACKET_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k=i;
-        }
-        else if(tokens[k].type== OP_TOKEN && ((m = find_op(prec,i,tokens[k].content))!=-1) && k!=begin)
-        {
-            Node* ast = new_node(op_node_types[i][m],"");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,k-1));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,k+1,end));
-            return ast;
-        }
-        k-=1;
-        }
-    }
-    //////
-
-    /////////////////
-    //Unary Operators
-    ////////////////
-    if(tokens[begin].type== OP_TOKEN)
-    {
-
-        if(strcmp(tokens[begin].content,"-") == 0)
-        {
-            if(begin+1 == end && tokens[end].type == NUM_TOKEN)
-            {
-                const char* content = merge_str("-",tokens[end].content);
-                return new_node(num_node,content);
-            }
-            else if(begin+1 == end && tokens[end].type == FLOAT_TOKEN)
-            {
-                const char* content = merge_str("-",tokens[end].content);
-                return new_node(float_node,content);
-            }
-            Node* ast = new_node(neg_node,"");
-            Node* E = parseExpr(ctx,tokens,begin+1,end);
-            nodeptr_vector_push(&(ast->childs),E);
-            return ast;
-        }
-        else if(strcmp(tokens[begin].content,"+") == 0)
-        {
-            return (parseExpr(ctx,tokens,begin+1,end));
-        }
-        else if(strcmp(tokens[begin].content,"~") == 0)
-        {
-            Node* ast = new_node(complement_node,"");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,end));
-            return ast;
-        }
-        else if(strcmp(tokens[begin].content,"!") == 0)
-        {
-            Node* ast = new_node(not_node,"");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,end));
-            return ast;
-        }
-    }
-    if(tokens[end].type==END_LIST_TOKEN)// evaluate indexes or lists
-    {
-        int i = match_token_right(end,begin,BEGIN_LIST_TOKEN,tokens);
-        if(i==-1)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        if(i != begin)
-        {
-            Node* ast = new_node(index_node,"");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,i-1));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,i+1,end-1));
-            return ast;
-        }
-        else
-        {
-            ast = new_node(list_node,"");
-            if(tokens_size == 2)//empty list
-                return ast;
-            int L = end-1;//number of tokens excluding square brackets
-            int start_elem = begin+1;
-            int k = 0;
-            for(k = begin+1;k<=L;k+=1)//process list elements
-            {
-                if(tokens[k].type== COMMA_TOKEN)
-                {
-                    int end_elem = k-1;
-                    if(start_elem > end_elem)
-                        parseError(ctx,"SyntaxError","Error expected an element before ',' ");
-                    nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,start_elem,end_elem));
-                    start_elem = k+1;
-                }
-                else if(tokens[k].type== BEGIN_LIST_TOKEN)
-                {
-                    int R = match_token(k,end,END_LIST_TOKEN,tokens);
-                    if(R>(L) || R==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-
-                    k = R;
-                }
-                else if(tokens[k].type== L_CURLY_BRACKET_TOKEN)
-                {
-                    int R = match_token(k,end,R_CURLY_BRACKET_TOKEN,tokens);
-                    if(R>L || R==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k = R;
-                }
-                else if(tokens[k].type==ID_TOKEN && tokens[k+1].type==LParen_TOKEN)
-                {
-                    int R = match_token(k+1,end,RParen_TOKEN,tokens);
-                    if(R>L || R==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k = R;
-                }
-
-            }
-            int elem_end = k - 1;
-            if(start_elem > elem_end)
-                parseError(ctx,"SyntaxError","Error expected an element after ',' ");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,start_elem,elem_end));
-            return ast;
-        }
-    }
-    /////////////////
-    k = end;
-    while(k>=begin)
-    {
-        if(tokens[k].type==RParen_TOKEN)
-        {
-            int i = match_token_right(k,begin,LParen_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k = i;
-        }
-        else if(tokens[k].type== END_LIST_TOKEN)
-        {
-            int i = match_token(k,end,BEGIN_LIST_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k=i;
-        }
-        else if(tokens[k].type== R_CURLY_BRACKET_TOKEN)
-        {
-            int i = match_token_right(k,begin,L_CURLY_BRACKET_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k = i;
-        }
-        else if(tokens[k].type== OP_TOKEN && (strcmp(tokens[k].content,".")==0))
-        {
-            Node* ast = new_node(memb_node,"");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,k-1));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,k+1,end));
-            return ast;
-        }
-        k-=1;
-    }
-    ////////////////
-    ////////////////////
-    if(tokens_size>=2)
-    {
-        if(tokens[begin].type== L_CURLY_BRACKET_TOKEN && tokens[end].type==R_CURLY_BRACKET_TOKEN)
-        {
-                ast = new_node(dict_node,"");
-                if(tokens_size==2)
-                    return ast;
-                int key_begin = begin+1;
-                int value_begin = 0;
-                const char* tofill = "key";
-                int L = end-1;
-                for(k = begin+1;k<=L;k+=1)
-                {
-                    if(tokens[k].type== COMMA_TOKEN)
-                    {
-                        int value_end = k-1;
-                        if(value_begin > value_end)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,value_begin,value_end));
-                        key_begin = k+1;
-                        tofill = "key";
-                    }
-                    else if(tokens[k].type== COLON_TOKEN)
-                    {
-                        int key_end = k-1;
-                        if(key_begin > key_end)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,key_begin,key_end));
-
-                        tofill = "value";
-                        value_begin = k+1;
-                    }
-                    else if(tokens[k].type== BEGIN_LIST_TOKEN)
-                    {
-                        int R = match_token(k,L,END_LIST_TOKEN,tokens);
-                        if(R == -1)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        k = R;
-                    }
-                    else if(tokens[k].type== L_CURLY_BRACKET_TOKEN)
-                    {
-                        int R = match_token(k,L,R_CURLY_BRACKET_TOKEN,tokens);
-                        if(R==-1)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        k = R;
-                    }
-                    else if(tokens[k].type==ID_TOKEN && tokens[k+1].type==LParen_TOKEN)
-                    {
-                        int R = match_token(k,L,RParen_TOKEN,tokens);
-                        if(R==-1)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        k = R;
-                    }
-                    
-                }
-                int value_end = k-1;
-                if(value_begin > value_end)
-                    parseError(ctx,"SyntaxError","Invalid Syntax");
-
-                nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,value_begin,value_end));
-                return ast;
-            
-        }
-    }
-    ////////////////////
-    ////////////////////
-    if(tokens[begin].type== ID_TOKEN && tokens[begin+1].type== LParen_TOKEN)
-    {
-        int i = match_token(begin+1,end,RParen_TOKEN,tokens);
-        if(i==-1)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        if(i==end)
-        {
-            Node* ast = new_node(call_node,"");
-            Node* args = new_node(args_node,"");
-
-            Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(tokens[begin].content)));
-            bool done = false;
-            for(size_t i = 1;i <= ctx->prefixes.size; i++)
-            {
-                size_t idx = ctx->prefixes.size - i;
-                char* tmp = merge_str(ctx->prefixes.arr[idx],tokens[begin].content);
-                if((done = addSymRef(ctx,tmp)))
-                {
-                    free(tmp);                    
-                    break;
-                }
-                free(tmp);
-            }
-            int args_begin = begin+2;
-            int args_end = end-1;
-            if(args_begin > args_end)
-            {
-                nodeptr_vector_push(&(ast->childs),args);
-                return ast;
-            }
-            int arg_begin = args_begin;
-            int k;
-            for(k = args_begin;k<=args_end;k+=1)
-            {
-                if(tokens[k].type== COMMA_TOKEN)
-                {
-                    int arg_end = k-1;
-                    if(arg_begin > arg_end)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    nodeptr_vector_push(&(args->childs),parseExpr(ctx,tokens,arg_begin,arg_end));
-                    arg_begin = k+1;
-                }
-                else if(tokens[k].type== BEGIN_LIST_TOKEN)
-                {
-                    int i = match_token(k,args_end,END_LIST_TOKEN,tokens);
-                    if(i==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k = i;
-                }
-                else if(tokens[k].type== LParen_TOKEN)
-                {
-                    int i = match_token(k,args_end,RParen_TOKEN,tokens);
-                    if(i==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k = i;
-                }
-                else if(tokens[k].type== L_CURLY_BRACKET_TOKEN)
-                {
-                    int i = match_token(k,args_end,R_CURLY_BRACKET_TOKEN,tokens);
-                    if(i==-1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k = i;
-                }
-            }
-            int arg_end = k - 1;
-            if(arg_begin > arg_end)
-                parseError(ctx,"SyntaxError","Invalid Syntax bitch");
-            add_child(args,parseExpr(ctx,tokens,arg_begin,arg_end));
-            add_child(ast,args);
+    str_vector files = ctx->src->files;
         
-            return ast;
-        }
-    }
-    if(tokens[begin].type== LParen_TOKEN)
+    if( str_vector_search(&files, filename) != -1)
+        return NULL; // No need to import again
+    
+    
+    zuko_src_add_file(ctx->src, filename, text);
+    
+    parser parser_ctx_copy = *ctx;
+    lexer_set_source(&ctx->lexer, text);
+    ctx->filename = filename;
+    ctx->lexer.line_num = 1;
+    ctx->had_error = false;
+
+
+    Node* program = parser_build_tree(ctx);
+    
+    if(!program || ctx -> had_error)
+        return NULL;
+    arena a = ctx->arena; 
+    *ctx = parser_ctx_copy;
+    ctx->arena = a; // keep the new arena values, restoring it to previous state will cause memory leaks
+    
+    FileNode* f = create_file_node(&ctx->arena, filename, (BlockNode*)program);
+    CREATE_NODE_OOM_ERROR(f);
+    return f;
+}
+
+Node* import_stmt(parser* ctx)
+{
+    // import_stmt -> IMPORT ID | IMPORT "STD" DIV ID | IMPORT STRING
+    token tmp;
+    PARSER_EXPECT(IMPORT_TOKEN);
+    PARSER_PEEK_TOKEN(tmp);
+    if(tmp.type == STRING_TOKEN)
     {
-        int i = match_token(begin,end,RParen_TOKEN,tokens);
-        if(i==-1 || tokens_size == 2)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        if(i==(int)end)
+        PARSER_CONSUME_PEEKED();
+        FileNode* ret = import_file_ast(ctx, tmp.content);
+        if(ctx->had_error)
+            return NULL;
+        if(ret)
+            return (Node*)ret;
+        Node* nop = create_no_op_node(&ctx->arena);
+        CREATE_NODE_OOM_ERROR(nop);
+        return nop;
+    }
+    else if(tmp.type == ID_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        char* libname = tmp.content;
+        PARSER_PEEK_TOKEN(tmp);
+        if(strcmp(libname,"std") == 0 && tmp.type == DIV_TOKEN)
         {
-            return parseExpr(ctx,tokens,begin+1,end-1);
+            PARSER_CONSUME_PEEKED();
+            PARSER_STORE_EXPECT(id, ID_TOKEN);
+            
+            #ifdef _WIN32
+                snprintf(ctx->buffer,256, "C:\\zuko\\std\\%s.zk",id.content);
+            #else
+                snprintf(ctx->buffer,256, "/opt/zuko/std/%s.zk",id.content);
+            #endif
+            char* filename = alloc_str(&ctx->arena, ctx->buffer, strlen(ctx->buffer));
+            FileNode* ret = import_file_ast(ctx, filename);
+            if(ctx->had_error)
+                return NULL;
+            if(ret)
+                return (Node*)ret;
+            Node* nop = create_no_op_node(&ctx->arena);
+            CREATE_NODE_OOM_ERROR(nop);
+            return nop;
         }
+        ImportNode* i = create_import_node(&ctx->arena, libname, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(i);
+        return (Node*)i;
     }
-    bool multiline=false;
-    const char* expr = "";
-    for(int i=begin;i<=end;i++)
+    PARSE_ERROR("Invalid Syntax");
+}
+ForNode* for_stmt(parser* ctx)
+{
+    /*
+    for_stmt -> FOR LPAREN VAR ID EQ expr TO expr STEP expr RPAREN optional_newlines LCB block RCB |
+                FOR LPAREN ID EQ expr TO expr STEP expr RPAREN optional_newlines LCB block RCB |
+                FOR LPAREN VAR ID expr TO expr RPAREN optional_newlines LCB block RCB |
+                FOR LPAREN ID expr TO expr RPAREN optional_newlines LCB block RCB 
+    */
+    bool declare_lcv = false;
+    bool dto_loop = false;
+    token tmp;
+    PARSER_EXPECT(FOR_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    //the loop control variable
+    PARSER_PEEK_TOKEN(tmp);
+    if((declare_lcv = tmp.type == VAR_TOKEN))
+        PARSER_CONSUME_PEEKED();
+    PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+    char* lcv_name = id_token.content;
+    PARSER_EXPECT(EQ_TOKEN);
+
+    //start
+    PARSER_SHIFT(start, expr);
+    // to/dto keyword
+    PARSER_GET_TOKEN(tmp);
+    if(tmp.type == TO_TOKEN || (dto_loop = (tmp.type == DTO_TOKEN)) )
+        ;
+    else
+        PARSE_ERROR("Expected to/dto keyword after loop's start value");
+    PARSER_SHIFT(end, expr); 
+    // step
+    Node* step = NULL;
+    PARSER_PEEK_TOKEN(tmp);
+    if(tmp.type == STEP_TOKEN)
     {
-        token e = tokens[i];
-        if(e.type==NEWLINE_TOKEN)
-        {
-            multiline=true;
-            break;
-        }
-        if(e.type==STRING_TOKEN)
-            expr = merge_str(expr,merge_str(merge_str("\"" ,e.content), "\""));
-        else
-            expr = merge_str(expr,e.content);
-    }
-    if(!multiline)
-    {
-        char buffer[50];
-        snprintf(buffer,50,"Invalid Syntax: %s",expr);
-        parseError(ctx,"SyntaxError",buffer);
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(tmp, expr);
+        step = tmp;
     }
     else
-        parseError(ctx,"SyntaxError",expr);  
-    return ast;
+        step = create_num_node(&ctx->arena, "1");
+
+    PARSER_EXPECT(RParen_TOKEN);
+    //the body
+    BlockNode* body = NULL;
+    int n = optional_newlines(ctx);
+    PARSER_PEEK_TOKEN(tmp);
+    if(n == 1 && tmp.type != L_CURLY_BRACKET_TOKEN)
+    {
+        body = create_block_node(&ctx->arena );
+        PARSER_SHIFT(s, stmt);
+        size_t i = 0;
+        add_slist_elem(&body->stmt_list, s);
+    }
+    else
+    {
+        PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+        PARSER_SHIFT_ASSIGN_RETVAL(body, block);
+        PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    }
+    ForNode* f = create_for_node(&ctx->arena, lcv_name, start, end, step, (BlockNode*)body, ctx->lexer.line_num);
+    CREATE_NODE_OOM_ERROR(f);
+    return f;
+
 }
-
-Node* parseStmt(parser_ctx* ctx,token* tokens,int begin,int end)
+ForEachNode* foreach_stmt(parser* ctx)
 {
-    size_t tokens_size = end-begin+1;
-    if(tokens_size==0)
-        parseError(ctx,"SyntaxError","Invalid Syntax");
+    // foreach_stmt-> FOREACH LPAREN VAR ID COLON expr RPAREN optional_newlines LCB block RCB
 
-    if(tokens_size==1 && tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"gc") == 0)
-        return new_node(gc_node,"");
-
-    if(tokens[begin].type== KEYWORD_TOKEN  && strcmp(tokens[begin].content,"var") == 0)
-    {
-        //declare statement
-        if(tokens_size < 4) // there must be minimum four tokens var x  (simplest case)        
-            parseError(ctx,"SyntaxError","Invalid declare statement!");
-
-        if(tokens[begin+1].type!= ID_TOKEN || (tokens[begin+2].type!= OP_TOKEN &&  strcmp(tokens[begin+2].content,"=")!=0))
-            parseError(ctx,"SyntaxError","invalid declare statement!");
+    PARSER_EXPECT(FOREACH_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_EXPECT(VAR_TOKEN);
+    PARSER_STORE_EXPECT(id_token,ID_TOKEN);
+    char* id = (id_token.content);
+    PARSER_EXPECT(COLON_TOKEN);
+    Node* iterable = expr(ctx);
+    BlockNode* body = NULL;
+    PARSER_EXPECT(RParen_TOKEN);
+    int n = optional_newlines(ctx);
+    token t ;
+    PARSER_PEEK_TOKEN(t);
     
-        Node* ast = new_node(declare_node,"");
-        Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-        nodeptr_vector_push(&(ast->childs),n);
-        //if(((string)tokens[1].content).find("::")!=string::npos)
-        //    parseError(ctx,"SyntaxError","Invalid Syntax");
-        //str_find("::",tokens[1].content);
-        const char* fnprefix = ctx->prefixes.arr[ctx->prefixes.size-1];
-        char* tmp = NULL;
-        if(atGlobalLevel(ctx))
-            tmp = merge_str(fnprefix,tokens[begin+1].content);
-        else
-            tmp = strdup(tokens[begin+1].content);
-        ast->val = tmp;
-        int expr_begin = begin+3;
-        int expr_end = end;
-        if(tokens[expr_begin].type==KEYWORD_TOKEN && strcmp(tokens[expr_begin].content , "yield") == 0)
-        {
-            ctx->found_yield = true;
-            expr_begin++;
-            nodeptr_vector_push(&(ast->childs),new_node(yield_node,""));
-            if(expr_begin > expr_end)
-                parseError(ctx,"SyntaxError","Error expected expression after return keyword");
-            Node* n = new_node(line_node ,int64_to_str(tokens[begin].ln));
-            Node* tmp = ast->childs.arr[ast->childs.size-1];
-            nodeptr_vector_push(&(tmp->childs),n);
-            add_child(ast->childs.arr[ast->childs.size-1],parseExpr(ctx,tokens,expr_begin,expr_end));
-            return ast;
-        }
-        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,expr_begin,expr_end));
-        return ast;
+    if(t.type != L_CURLY_BRACKET_TOKEN && n == 1)
+    {
+        body = create_block_node(&ctx->arena );
+        PARSER_SHIFT(s, stmt);
+        add_slist_elem(&body->stmt_list, s);
     }
+    else
+    {
+        PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+        PARSER_SHIFT_ASSIGN_RETVAL(body, block);
+        PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    }
+    ForEachNode* f = create_foreach_node(&ctx->arena, id, iterable, body, ctx->lexer.line_num);
+    CREATE_NODE_OOM_ERROR(f);
+    return f;
+}
+NamespaceNode* namespace_stmt(parser* ctx)
+{
+    // namespace_stmt -> NAMESPACE ID optional_newlines LCB namespace_block RCB 
+    PARSER_EXPECT(NAMESPACE_TOKEN);
+    PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+    char* id = id_token.content;
+    ctx->namespace_name = id;
+    optional_newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(block, namespace_block);
+    ctx->namespace_name = NULL;
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
 
-    if(tokens[begin].type== KEYWORD_TOKEN && (strcmp(tokens[begin].content,"break")==0 || strcmp(tokens[begin].content,"continue") == 0) && begin==end)
+    NamespaceNode* n = create_namespace_node(&ctx->arena, id, (BlockNode*)block, ctx->lexer.line_num);
+    return n;
+}
+BlockNode* namespace_block(parser* ctx)
+{
+    // namespace_block -> optional_newlines (namespace_decl optional_newlines)* 
+
+    lexer* lexer = &ctx->lexer;
+    optional_newlines(ctx);
+    BlockNode* block = create_block_node(&ctx->arena );
+    token t; 
+    PARSER_PEEK_TOKEN(t);
+    while(t.type != END_TOKEN && t.type != R_CURLY_BRACKET_TOKEN)
     {
-        Node* ast = new_node((strcmp(tokens[begin].content , "break") == 0) ? break_node : continue_node,"");
-        nodeptr_vector_push(&(ast->childs),new_node(line_node,int64_to_str(tokens[begin].ln)));
-        return ast;
-    }
-    if(tokens[begin].type== ID_TOKEN)
-    {
-        if(tokens_size>=3)
+        if(t.type == VAR_TOKEN)
         {
-            if(tokens[begin+1].type== LParen_TOKEN && tokens[end].type== RParen_TOKEN && match_token(begin+1,end,RParen_TOKEN,tokens)==(int)end)
+            PARSER_SHIFT(s, var_stmt);
+            add_slist_elem(&block->stmt_list, s);
+        }
+        else if(t.type == CLASS_TOKEN)
+        {
+            PARSER_SHIFT(s, class_stmt);
+            add_slist_elem(&block->stmt_list, (Node*)s);
+        }
+        else if(t.type == FUNCTION_TOKEN)
+        {
+            PARSER_SHIFT(s, func_stmt);
+            add_slist_elem(&block->stmt_list, (Node*)s);
+        }
+        else
+            PARSE_ERROR("Unexpected token inside namespace!");
+        optional_newlines(ctx); 
+        PARSER_PEEK_TOKEN(t);
+    }
+    return block;
+}
+static inline char* prepend_nm_name(arena* a, const char* namespace_name, char* name)
+{
+    if(!namespace_name)
+        return name;
+    size_t l1 = strlen(namespace_name);
+    size_t l2 = strlen(name);
+    size_t len = l1 + l2 + 2;
+    char* tmp = arena_alloc(a, len + 1);
+    memcpy(tmp, namespace_name, l1);
+    tmp[l1] = ':';
+    tmp[l1 + 1] = ':';
+    memcpy(tmp + l1 + 2, name, l2);
+    tmp[len] = 0;
+    return tmp;
+}
+ClassNode* class_stmt(parser* ctx)
+{
+    // class_stmt -> CLASS ID optional_newlines LCB class_block RCB
+
+    PARSER_EXPECT(CLASS_TOKEN);
+    PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+    char* id = prepend_nm_name(&ctx->arena, ctx->namespace_name, id_token.content);
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == NEWLINE_TOKEN)
+        newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(body, class_block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    ClassNode* c = create_class_node(&ctx->arena, id, (BlockNode*)block, ctx->lexer.line_num);
+    return c;
+}
+BlockNode* class_block(parser* ctx)
+{
+    // class_block -> optional_newlines (class_decl optional_newlines)* 
+
+    lexer* lexer = &ctx->lexer;
+    optional_newlines(ctx);
+    BlockNode* block = create_block_node(&ctx->arena );
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while(t.type != END_TOKEN && t.type != R_CURLY_BRACKET_TOKEN)
+    {
+        Node* s = NULL;
+        FuncNode* f = NULL;
+        if(t.type == VAR_TOKEN)
+        {
+            PARSER_SHIFT_ASSIGN_RETVAL(s, var_stmt);
+        }
+        else if(t.type == FUNCTION_TOKEN)
+        {    
+            PARSER_SHIFT_ASSIGN_RETVAL(f, func_stmt);
+        }
+        else
+            PARSE_ERROR("Only function or variable declarations expected inside class.");
+        block_add_stmt(block, s ? s : (Node*)f);
+        optional_newlines(ctx); 
+        PARSER_PEEK_TOKEN(t);
+    }
+    return block;
+}
+WhileNode* while_stmt(parser* ctx)
+{
+    // while_stmt -> WHILE LPAREN expr RPAREN optional_newlines LCB block RCB
+    //         |WHILE LPAREN expr RPAREN newline stmt
+    PARSER_EXPECT(WHILE_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_SHIFT(condition, expr);
+    PARSER_EXPECT(RParen_TOKEN);
+    token t; 
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == NEWLINE_TOKEN)
+        newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(body, block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    WhileNode* stmt = create_while_node(&ctx->arena, condition, (BlockNode*)body, ctx->lexer.line_num);
+    return stmt;
+}
+DoWhileNode* dowhile_stmt(parser* ctx)
+{
+    // dowhile_stmt -> DOWHILE LPAREN expr RPAREN optional_newlines LCB block RCB
+    //                 |DOWHILE LPAREN expr RPAREN newline stmt
+    PARSER_EXPECT(DOWHILE_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_SHIFT(condition, expr);
+    PARSER_EXPECT(RParen_TOKEN);
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == NEWLINE_TOKEN)
+        newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(body, block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    DoWhileNode* stmt = create_dowhile_node(&ctx->arena, condition, (BlockNode*)block, ctx->lexer.line_num);
+    return stmt;
+}
+IfNode* elif_else_blocks(parser* ctx, IfNode* if_stmt)
+{
+    // elif_else_blocks -> (ELSE IF LPAREN expr RPAREN optional_newlines LCB block RCB optional_newlines)* (ELSE optional_newlines LCB block RCB)? 
+
+    token t;
+    t.type = ELSE_TOKEN;
+    while(t.type == ELSE_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_PEEK_TOKEN(t);
+        if(t.type != IF_TOKEN) // last else block, handle and break loop
+        {
+            int n = optional_newlines(ctx);
+            BlockNode* body = NULL;
+            PARSER_PEEK_TOKEN(t);
+            if(n == 1 && t.type != L_CURLY_BRACKET_TOKEN)
             {
-                bool wrapInPrint = false;
-                if(REPL_MODE && atGlobalLevel(ctx) && strcmp(tokens[begin].content,"print")!=0 && strcmp(tokens[begin].content,"println")!=0 && strcmp(tokens[begin].content,"printf")!=0)
-                    wrapInPrint = true;
-                Node* ast = new_node(call_node,"");
-                Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-                nodeptr_vector_push(&(ast->childs),n);
-                nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(tokens[begin].content)));
-                bool done = false;
-                for(size_t i = 1;i <= ctx->prefixes.size; i++)
-                {
-                    size_t idx = ctx->prefixes.size - i;
-                    char* tmp = merge_str(ctx->prefixes.arr[idx],tokens[begin].content);
-                    if((done = addSymRef(ctx,tmp)))
-                    {
-                        free(tmp);
-                        break;
-                    }
-                    free(tmp);
-                }
-                Node* args = new_node(args_node,"");
-                if(tokens_size==3)
-                {
-                    nodeptr_vector_push(&(ast->childs),args);  
-                }
-                else
-                {
-                    int args_begin = begin+2;
-                    int args_end = end-1;
-                    //
-                    int arg_begin = args_begin;
-                    int k;
-                    for(k = args_begin;k<=args_end;k+=1)
-                    {
-                        if(tokens[k].type== COMMA_TOKEN)
-                        {
-                            int arg_end = k-1;
-                            if(arg_begin > arg_end)
-                                parseError(ctx,"SyntaxError","Invalid Syntax");
-                            nodeptr_vector_push(&(args->childs),parseExpr(ctx,tokens,arg_begin,arg_end));
-                            arg_begin = k+1;
-                        }
-                        else if(tokens[k].type== BEGIN_LIST_TOKEN)
-                        {
-                            int i = match_token(k,args_end,END_LIST_TOKEN,tokens);
-                            if(i==-1)
-                                parseError(ctx,"3SyntaxError","Invalid Syntax");
-                            k = i;
-                        }
-                        else if(tokens[k].type== L_CURLY_BRACKET_TOKEN)
-                        {
-                            int i = match_token(k,args_end,R_CURLY_BRACKET_TOKEN,tokens);
-                            if(i==-1)
-                                parseError(ctx,"2SyntaxError","Invalid Syntax");
-                            k = i;
-                        }
-                        else if(tokens[k].type== LParen_TOKEN)
-                        {
-                            int i = match_token(k,args_end,RParen_TOKEN,tokens);
-                            if(i==-1)
-                                parseError(ctx,"1SyntaxError","Invalid Syntax");
-                            k = i;
-                        }
-                }
-                int arg_end = k-1;
-                    if(arg_begin > arg_end)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    nodeptr_vector_push(&(args->childs),parseExpr(ctx,tokens,arg_begin,arg_end));
-                    nodeptr_vector_push(&(ast->childs),args);
-                }
-                if(wrapInPrint)
-                {
-                    Node* p = new_node(call_node,"");
-                    Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-                    add_child(p,n);
-                    add_child(p,new_node(id_node,"println"));
-                    Node* args = new_node(args_node,"");
-                    nodeptr_vector_push(&(args->childs),ast);
-                    add_child(p, args);
-                    return p;
-                }
-                return ast;
+                PARSER_SHIFT(s, stmt);
+                body = create_block_node(&ctx->arena);
+                add_slist_elem(&body->stmt_list, s);
             }
+            else
+            {
+                PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+                PARSER_SHIFT_ASSIGN_RETVAL(body, block);
+                PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+            }
+            if_stmt->elseblock = body;
+            break;
         }
-    }
+        PARSER_CONSUME_PEEKED(); //consume that if
+        PARSER_EXPECT(LParen_TOKEN);
+        PARSER_SHIFT(elif_condition, expr);
+        PARSER_EXPECT(RParen_TOKEN);
+        int n = optional_newlines(ctx);
+        BlockNode* body = NULL;
+        PARSER_PEEK_TOKEN(t);
+        if(n == 1 && t.type != L_CURLY_BRACKET_TOKEN)
+        {
+            PARSER_SHIFT(s, stmt);
+            body = create_block_node(&ctx->arena);
+            add_slist_elem(&body->stmt_list, s); 
+        }
+        else
+        {   
+            PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+            PARSER_SHIFT_ASSIGN_RETVAL(body, block);
+            PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+        }
+        optional_newlines(ctx);
+        PARSER_PEEK_TOKEN(t);
 
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"class") == 0)
-    {
-        if(tokens_size<2 || tokens[begin+1].type != ID_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        bool extendedClass=false;
-        if(tokens_size >=4)
-        {
-            if(tokens[begin+2].type!=KEYWORD_TOKEN || tokens[begin+3].type!=ID_TOKEN)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            if(strcmp(tokens[begin+2].content,"extends")!=0)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            extendedClass = true;
-        }
-        else if(tokens_size==2)
-        {
-
-        }
-        else
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        Node* ast;
-        if(!extendedClass)
-            ast = new_node(class_node,"");
-        else
-            ast = new_node(extclass_node,"");
-        Node* n = new_node(line_node,int64_to_str(ctx->line_num));
-        nodeptr_vector_push(&(ast->childs),n);
-        //Do not allow class names having '::'
-        //if(((string)tokens[1].content).find("::")!=string::npos)
-        //    parseError(ctx,"SyntaxError","Invalid Syntax");
-        const char* fnprefix = ctx->prefixes.arr[ctx->prefixes.size-1];
-        const char* tmp = NULL;
-        if(atGlobalLevel(ctx))
-            tmp = merge_str(fnprefix,tokens[begin+1].content);
-        else
-            tmp = strdup(tokens[begin+1].content);
-        nodeptr_vector_push(&(ast->childs),new_node(id_node,tmp));
-        if(extendedClass)
-        {
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+3,end));
-        }
-        return ast;
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && (strcmp(tokens[begin].content,"while")==0 || strcmp(tokens[begin].content,"dowhile") == 0))
-    {
-        if(tokens_size>= 4 && tokens[begin+1].type== LParen_TOKEN  && tokens[end].type== RParen_TOKEN)
-        {
-            Node* ast = new_node((strcmp(tokens[begin].content , "while") == 0) ? while_node : dowhile_node,"");
-            Node* n = new_node(line_node ,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+2,end-1));
-            return ast;
-        }   
-    }
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"for") == 0)
-    {
-        if(tokens_size < 3 || tokens[begin+1].type!=LParen_TOKEN || tokens[end].type!=RParen_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
+        add_slist_elem(&if_stmt->elif_conditions, elif_condition);
+        add_slist_elem(&if_stmt->elif_blocks, (Node*)body);
         
-        begin += 2;
-        end -= 1;
-        tokens_size = end - begin+1;
+    }
+    return if_stmt;
+}
+IfNode* if_stmt(parser* ctx)
+{
+    // if_stmt -> IF LPAREN expr RPAREN optional_newlines LCB block RCB (elif_else_blocks)? |
+    //            |IF LPAREN expr RPAREN newline stmt (elif_else_blocks)? 
+    PARSER_EXPECT(IF_TOKEN);
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_SHIFT(condition, expr);
+    PARSER_EXPECT(RParen_TOKEN);
+    int n = optional_newlines(ctx);
+    BlockNode* body = NULL;
+    token tmp;
+    PARSER_PEEK_TOKEN(tmp);
 
+    if(n == 1 && tmp.type != L_CURLY_BRACKET_TOKEN)
+    {
+        PARSER_SHIFT(s, stmt);
+        body = create_block_node(&ctx->arena);
+        CREATE_NODE_OOM_ERROR(body);
+        body->stmt_list = s;
+    }
+    else
+    {
+        PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+        PARSER_SHIFT_ASSIGN_RETVAL(body, block);
+        PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    }
+    optional_newlines(ctx);
+    //check for elif blocks
+    IfNode* stmt = create_if_node(&ctx->arena);
+    stmt->if_condition = condition;
+    stmt->if_block = body;
+    PARSER_PEEK_TOKEN(tmp);
+    if(tmp.type == ELSE_TOKEN)
+        elif_else_blocks(ctx, stmt);
+    return stmt;
+}
+Node* func_decl_args(parser* ctx)
+{
+    // func_decl_args -> func_decl_arg (COMMA func_decl_arg)*
+
+    FuncArgNode* args = NULL;
+    size_t len = 0;
+    while(true)
+    {
+        PARSER_EXPECT(VAR_TOKEN);
+        PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+        char* argname = id_token.content;
         token t;
-        t.type = KEYWORD_TOKEN;
-        t.content = "to";
-        int i = find_token(t,begin,end,tokens);
-        bool dtoLoop = false;
-        if(i==-1 || i > end)
+        PARSER_PEEK_TOKEN(t);
+        Node* default_value = NULL;
+        if(t.type == EQ_TOKEN) // =
         {
-            t.content = "dto";
-            i = find_token(t,begin,end,tokens);
-            if(i == -1 || i > end)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            dtoLoop = true;
+            PARSER_CONSUME_PEEKED();
+            default_value = expr(ctx);
         }
-        int init_begin = begin;
-        int init_end = i-1;
-        int p = i;
-        t.content = "step";
-        t.type = KEYWORD_TOKEN;
-        i = find_token(t,i+1,end,tokens);
-        //vector<token> endpoint;
-        //vector<token> inc;
-        int endpoint_begin;
-        int endpoint_end;
-        token default_inc = make_token(NUM_TOKEN,"1", 0);
-        int inc_begin;
-        int inc_end;
-        bool use_default_inc = true;
-        if(i==-1)//step is optional
+        //build the arg node here
+        FuncArgNode* arg = create_func_arg_node(&ctx->arena, argname, default_value);
+
+        add_slist_elem((Node**)&args, (Node*)arg);
+        PARSER_PEEK_TOKEN(t);
+        if(t.type == COMMA_TOKEN)
         {
-            endpoint_begin = p+1;
-            endpoint_end = end;
+            PARSER_CONSUME_PEEKED();
         }
         else
-        {
-            endpoint_begin = p+1;
-            endpoint_end = i-1;
-            inc_begin = i+1;
-            inc_end = end;
-            use_default_inc = false;
-        }
-        bool decl = false;
-        if(tokens[init_begin].type==KEYWORD_TOKEN && strcmp(tokens[init_begin].content,"var")==0 )
-        {
-            init_begin++;
-            decl = true;
-        }
-        if(tokens[init_begin].type==ID_TOKEN && tokens[init_begin+1].type==OP_TOKEN && strcmp(tokens[init_begin+1].content,"=") == 0)
-        {
-            int init_expr_begin = init_begin+2;
-            int init_expr_end = init_end;
-            Node* ast;
-            if(dtoLoop)
-                ast = new_node(dfor_node,"");
-            else
-                ast = new_node(for_node,"");
-            Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            if(decl)
-                nodeptr_vector_push(&(ast->childs),new_node(decl_node,""));
-            else
-                nodeptr_vector_push(&(ast->childs),new_node(nodecl_node,""));
-
-            nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(tokens[init_begin].content)));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,init_expr_begin,init_expr_end));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,endpoint_begin,endpoint_end));
-            if(use_default_inc)
-                nodeptr_vector_push(&(ast->childs),parseExpr(ctx,&default_inc,0,0));
-            else
-                nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,inc_begin,inc_end));
-            return ast;
-        }
-        else
-            parseError(ctx,"SyntaxError","Invalid Syntax");
+            break;
     }
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"foreach") == 0)
-    {
-        if(tokens_size<3)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-
-        if(tokens[begin+1].type!=LParen_TOKEN || tokens[end].type!=RParen_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        begin += 2;
-        end -= 1;
-        tokens_size = end - begin+1;
-        if(tokens_size<4)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        if(tokens[begin].type!=KEYWORD_TOKEN || strcmp(tokens[begin].content,"var")!=0 || tokens[begin+1].type!=ID_TOKEN || tokens[begin+2].type!=COLON_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-      
-        Node* exprAST = parseExpr(ctx,tokens,begin+3,end);
-        Node* ast = new_node(foreach_node,"");
-        Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-        //ast->childs = {n,,exprAST};
-        add_child(ast,n);
-        add_child(ast,new_node(id_node,strdup(tokens[begin+1].content)));
-        add_child(ast, exprAST);
-        return ast;
-    }
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"namespace") == 0)
-    {
-        if(tokens_size!=2)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        if(tokens[begin+1].type!=ID_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        Node* ast = new_node(namespace_node,"");
-        Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-        nodeptr_vector_push(&(ast->childs),n);
-        //string fnprefix;
-        //if(((string)tokens[1].content).find("::")!=string::npos)
-        //    parseError(ctx,"SyntaxError","Invalid Syntax");
-
-        nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(tokens[begin+1].content)));
-        return ast;
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"if") == 0)
-    {
-        if(tokens_size>=4)
-        {
-            if(tokens[begin+1].type== LParen_TOKEN  && tokens[end].type== RParen_TOKEN)
-            {
-                Node* ast = new_node(if_node,"");
-                Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-                nodeptr_vector_push(&(ast->childs),n);
-                Node* conditions = new_node(conditions_node,"");
-                add_child(conditions,parseExpr(ctx,tokens,begin+2,end-1));
-                add_child(ast,conditions);
-                return ast;
-            }
-        }
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"import") == 0)
-    {
-        Node* ast = new_node(import_node,"");
-        if(tokens_size==2)
-        {
-            if(tokens[begin+1].type==ID_TOKEN)
-            {
-                Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-                nodeptr_vector_push(&(ast->childs),n);
-                nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,begin+1));
-                return ast;
-            }
-            if(tokens[begin+1].type== STRING_TOKEN)
-            {
-                Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-                nodeptr_vector_push(&(ast->childs),n);
-                nodeptr_vector_push(&(ast->childs),new_node(str_node,strdup(tokens[begin+1].content)));
-                return ast;
-            }
-            else
-            {
-                    //line_num = tokens[1].ln;
-                    parseError(ctx,"SyntaxError","Invalid Syntax");
-            }
-        }
-        else if(tokens_size==4 && strcmp(tokens[begin+2].content , "as") == 0)
-        {
-            if(tokens[begin+1].type!=ID_TOKEN || tokens[begin+2].type!=KEYWORD_TOKEN || strcmp(tokens[begin+2].content,"as")!=0 || tokens[begin+3].type!=ID_TOKEN)
-            {
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            }
-            ast->type = importas_node;
-
-            Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,begin+1));
-            nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(tokens[begin+3].content)));
-            return ast;
-        }
-        else if(tokens_size==4)
-        {
-            if(tokens[begin+1].type!=ID_TOKEN || strcmp(tokens[begin+1].content,"std")!=0 || tokens[begin+2].type!=OP_TOKEN || strcmp(tokens[begin+2].content,"/")!=0 || tokens[begin+3].type!=ID_TOKEN )
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            char buffer[512];
-            #ifdef _WIN32
-                snprintf(buffer,512,"./std/%s.zk",tokens[begin+3].content);
-                if(_access(buffer,0) != 0)
-                    snprintf(buffer,512,"C:\\zuko\\std\\%s.zk",tokens[begin+3].content);
-            #else
-                snprintf(buffer,512,"./std/%s.zk",tokens[begin+3].content);
-                if(access(buffer,R_OK) != 0)    
-                    snprintf(buffer,512,"/opt/zuko/std/%s.zk",tokens[begin+3].content);
-            #endif
-            Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),new_node(str_node,strdup(buffer)));
-            return ast;
-        }
-        else
-        {
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        }
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"return") == 0)
-    {
-        Node* ast = new_node(return_node,"");
-        int expr_begin = begin+1;
-        int expr_end = end;
-        if(expr_begin > expr_end)
-            parseError(ctx,"SyntaxError","Error expected expression after return keyword");
-        Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-        nodeptr_vector_push(&(ast->childs),n);
-        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,expr_begin,expr_end));
-        return ast;
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"yield") == 0)
-    {
-        ctx->found_yield = true;
-        Node* ast = new_node(yield_node,"");
-        if(begin+1 > end)
-            parseError(ctx,"SyntaxError","Error expected expression after yield keyword");
-        Node* n = new_node(line_node,int64_to_str(tokens[0].ln));
-        nodeptr_vector_push(&(ast->childs),n);
-        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,end));
-        return ast;
-    }
-    if(tokens[begin].type== KEYWORD_TOKEN && strcmp(tokens[begin].content,"function") == 0)
-    {
-        if(tokens_size<4)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        
-        if(tokens[begin+1].type!=ID_TOKEN || tokens[end].type!=RParen_TOKEN)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        //if(((string)tokens[begin+1].content).find("::")!=string::npos)
-        //    parseError(ctx,"SyntaxError","Invalid Syntax");
-        const char* fnprefix = ctx->prefixes.arr[ctx->prefixes.size-1];
-        const char* tmp = NULL;
-        if(atGlobalLevel(ctx))
-            tmp = merge_str(fnprefix,tokens[begin+1].content);
-        else
-            tmp = strdup(tokens[begin+1].content);
-        Node* ast = new_node(func_node,"");
-        Node* n = new_node(line_node,int64_to_str(tokens[begin].ln));
-        nodeptr_vector_push(&(ast->childs),n);
-        nodeptr_vector_push(&(ast->childs),new_node(id_node,tmp));
-        nodeptr_vector_push(&(ast->childs),new_node(args_node,""));
-        if(tokens_size==4)
-            return ast;
-        int args_begin = begin+3;
-        int args_end = end-1;
-        if(args_end - args_begin+1 < 2)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        
-        size_t k = args_begin;
-        bool found_default = false;//found any default argument
-        while(k<=args_end)
-        {
-            if((tokens[k].type== KEYWORD_TOKEN && strcmp(tokens[k].content,"var") == 0))
-            {
-                if(k==args_end)
-                    parseError(ctx,"SyntaxError","Invalid Syntax");
-                if(tokens[k+1].type!= ID_TOKEN)
-                    parseError(ctx,"SyntaxError","Invalid Syntax");
-                //ast->childs[2]->childs.push_back();
-                add_child(ast->childs.arr[2],new_node(id_node,strdup(tokens[k+1].content)));
-                k+=1;
-                if(k<args_end)// or k+1 < args.size() or in simple English(there are more parameters)
-                {
-                    k+=1;//it must be a comma
-                    if(tokens[k].type==OP_TOKEN && strcmp(tokens[k].content,"=")==0)//default parameters
-                    {
-                        k+=1;
-                        if(k > args_end)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        int j = k;
-                        int i1 = 0;
-                        int i2 = 0;
-                        int i3 = 0;
-                        bool found = false;
-                        for(;j<=args_end;j++)
-                        {
-                        if(tokens[j].type==L_CURLY_BRACKET_TOKEN)
-                            i1+=1;
-                        else if(tokens[j].type==R_CURLY_BRACKET_TOKEN)
-                            i1-=1;
-                        else if(tokens[j].type==BEGIN_LIST_TOKEN)
-                            i2+=1;
-                        else if(tokens[j].type==END_LIST_TOKEN)
-                            i2-=1;
-                        else if(tokens[j].type==LParen_TOKEN)
-                            i3+=1;
-                        else if(tokens[j].type==RParen_TOKEN)
-                            i3-=1;
-                        else if(tokens[j].type==COMMA_TOKEN && i1==0 && i2==0 && i3==0)
-                        {
-                            found = true;
-                            break;
-                        }
-                        }
-                        if(!found && (size_t)j!=args_end+1)
-                            parseError(ctx,"SyntaxError","Invalid Syntax");
-                        found_default = true;
-                        Node* tmp = ast->childs.arr[2]->childs.arr[ast->childs.arr[2]->childs.size-1];
-                        add_child(tmp,parseExpr(ctx,tokens,k,j-1));
-                        k = j+1;
-                        continue;
-                    }
-                    if(found_default)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    if(tokens[k].type!= COMMA_TOKEN)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    if(k==args_end)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    k+=1;
-                    continue;
-                }
-            }
-            else
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            if(found_default)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k+=1;
-        }
-        return ast;
-    }
-    int k=begin;
-    while(k<=end)
-    {
-        if(tokens[k].type!= OP_TOKEN)
-        {
-            k+=1;
-            continue;
-        }
-        if(strcmp(tokens[k].content,"=") == 0)
-        {
-            Node* ast = new_node(assign_node,tokens[k].content);
-            if(begin > k-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            Node* n = new_node(line_node,int64_to_str(tokens[k].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,k-1));
-            int rhs_begin = k+1;
-            int rhs_end = end;
-            if(rhs_begin > rhs_end)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            if(tokens[rhs_begin].type==KEYWORD_TOKEN && strcmp(tokens[rhs_begin].content,"yield")==0)
-            {
-                rhs_begin++;
-                nodeptr_vector_push(&(ast->childs),new_node(yield_node,""));
-                if(rhs_begin > rhs_end)
-                    parseError(ctx,"SyntaxError","Error expected expression after return keyword");
-                Node* n = new_node(line_node,int64_to_str(tokens[k+1].ln));
-                add_child(ast->childs.arr[ast->childs.size-1],n);
-                add_child(ast->childs.arr[ast->childs.size-1],parseExpr(ctx,tokens,rhs_begin,rhs_end));
-                ctx->found_yield = true;
-                return ast;
-            }
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,rhs_begin,rhs_end));
-            return ast;
-        }
-        else if(strcmp(tokens[k].content,"+=")==0 || strcmp(tokens[k].content,"-=")==0 || strcmp(tokens[k].content,"/=")==0 || strcmp(tokens[k].content,"*=")==0 || strcmp(tokens[k].content,"^=")==0 || strcmp(tokens[k].content,"%=")==0 || strcmp(tokens[k].content,"|=")==0 || strcmp(tokens[k].content,"&=")==0 || strcmp(tokens[k].content,"<<=")==0 || strcmp(tokens[k].content,">>=")==0)
-        {
-            Node* ast = new_node(assign_node,"");
-            int lhs_begin = begin;
-            int lhs_end = k-1;
-            ctx->line_num  = tokens[k].ln;
-            if(lhs_begin > lhs_end)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-
-            Node* n = new_node(line_node,int64_to_str(tokens[k].ln));
-            nodeptr_vector_push(&(ast->childs),n);
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,k-1)); // lhs
-            
-            char tmp[2] = {tokens[k].content[0],0};
-            char* copy = tokens[k].content;
-            tokens[k].content = tmp;
-
-            if(k+1 > end)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,lhs_begin,end));
-            tokens[k].content = copy;
-            return ast;
-        }
-        k+=1;
-    }
-    
-    
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"try") == 0)
-    {
-        Node* line = new_node(line_node,int64_to_str(tokens[begin].ln));
-        Node* ast = new_node(trycatch_node,"");
-        nodeptr_vector_push(&(ast->childs),line);
-        return ast;
-    }
-    if(tokens[begin].type==KEYWORD_TOKEN && strcmp(tokens[begin].content,"throw") == 0)
-    {
-        if(tokens_size < 2)
-            parseError(ctx,"SyntaxError","Invalid Syntax");
-        Node* line = new_node(line_node ,int64_to_str(tokens[begin].ln));
-        Node* ast = new_node(throw_node,"");
-        nodeptr_vector_push(&(ast->childs),line);
-        nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin+1,end));
-        return ast;
-    }
-    //Handle statements of the form
-    //expr.fun()
-    k = end;
-    size_t iterator = begin; 
-    while(iterator<=end)
-    {
-        if(tokens[k].type==RParen_TOKEN)
-        {
-            int i = match_token_right(k,begin,LParen_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k = i;
-        }
-        else if(tokens[k].type== END_LIST_TOKEN)
-        {
-            int i = match_token_right(k,begin,BEGIN_LIST_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k=i;
-        }
-        else if(tokens[k].type== R_CURLY_BRACKET_TOKEN)
-        {
-            int i = match_token_right(k,begin,L_CURLY_BRACKET_TOKEN,tokens);
-            if(i==-1)
-                parseError(ctx,"SyntaxError","Invalid Syntax");
-            k=i;
-        }
-        else if(tokens[k].type== OP_TOKEN && strcmp(tokens[k].content,".")==0)
-        {
-            Node* ast = new_node(memb_node,"");
-            Node* line = new_node(line_node,int64_to_str(tokens[begin].ln));
-            nodeptr_vector_push(&(ast->childs),line);
-           
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,begin,k-1));
-            nodeptr_vector_push(&(ast->childs),parseExpr(ctx,tokens,k+1,end));
-            //rhs must be a function call as stated above
-
-            if(ast->childs.arr[ast->childs.size-1]->type!=call_node)
-            {
-                delete_ast(ast);
-                break;
-            }
-            return ast;
-        }
-        iterator+=1;
-        k-=1;
-    }
-    if(REPL_MODE)
-    {
-        token_vector dummyStmt;
-        token_vector_init(&dummyStmt);
-        token_vector_push(&dummyStmt,make_token(ID_TOKEN,"println",tokens[0].ln));
-        token_vector_push(&dummyStmt,make_token(LParen_TOKEN,"(",0));
-        for(int i=begin;i<=end;i++)
-            token_vector_push(&dummyStmt,tokens[i]);
-        token_vector_push(&dummyStmt,make_token(RParen_TOKEN,")",0));
-        Node* ast = parseExpr(ctx,dummyStmt.arr,0,dummyStmt.size-1);
-        free(dummyStmt.arr);
-        return ast;
-    }
-    parseError(ctx,"SyntaxError","Unknown statement");
-    return NULL;//to avoid compiler warning otherwise the parseError function exits after printing error message
+    return (Node*)args;
 }
-
-token else_token;
-token elif_token;
-token newline_token;
-token bgscope_token;
-token endscope_token;
-token lp_token;
-typedef struct pair
+FuncNode* func_stmt(parser* ctx)
 {
-    int x;
-    int y;
-}pair;
-Node* parse_block(parser_ctx* ctx,token* tokens,int begin,int end)
-{
-    Node* ast = NULL;
-    else_token = make_token(KEYWORD_TOKEN, "else", 0);
-    elif_token = make_token(KEYWORD_TOKEN, "else if", 0);
-    newline_token = make_token(NEWLINE_TOKEN, "\n", 0);
-    bgscope_token = make_token(L_CURLY_BRACKET_TOKEN, "{", 0);
-    endscope_token = make_token(R_CURLY_BRACKET_TOKEN, "}", 0);
-    lp_token = make_token(LParen_TOKEN, "(", 0);
-
-    strip_newlines(tokens, &begin, &end);
-
-    size_t tokens_size = end - begin + 1;
-    if(tokens_size == 0 || begin > end)
-        return new_node(eop_node,"");
-
-    Node* final = NULL; // the final ast to return
-    Node* e = NULL;//e points to the lowest rightmost node of final
-    ctx->line_num = 1;
-    bool a,b,c;
-
-
-    size_t k = begin;
-    token_vector multiline;
-    token_vector_init(&multiline);
-    while(k<=end)
+    // func_stmt -> FUNCTION ID LPAREN func_decl_args? RPAREN optional_newlines LCB block RCB
+    token t;
+    PARSER_EXPECT(FUNCTION_TOKEN);
+    PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+    size_t ln = ctx->lexer.line_num;
+    char* fn_name = prepend_nm_name(&ctx->arena, ctx->namespace_name, id_token.content);
+    Node* args = NULL;
+    PARSER_EXPECT(LParen_TOKEN);
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == RParen_TOKEN)
+        ;
+    else
     {
-        if(tokens[k].type== NEWLINE_TOKEN || k == end)
-        {
-            if(k == end)
-                k++;
-            size_t line_begin = begin;
-            size_t line_end = k-1;
-            size_t line_size = line_end - line_begin + 1;
-
-            if(line_begin > line_end)
-            {
-                begin += 1;
-                k+=1;
-                continue;
-            }
-            ctx->line_num = tokens[line_begin].ln;
-            //for ifelse and loop statements, we pop the curly bracket from line
-            //for multiline expressions we don't
-            //multiline expressions begin by adding '{' or '(' or '[' at the end
-            //of a line that is not a conditional statement or loop stmt
-            bool use_multiline = false;
-            if
-            (
-                ((a = tokens[line_end].type == L_CURLY_BRACKET_TOKEN) ||
-                (b = tokens[line_end].type == LParen_TOKEN) ||
-                (c = tokens[line_end].type == BEGIN_LIST_TOKEN)) && line_size != 1
-            )
-            {
-                if( tokens[line_begin].type != KEYWORD_TOKEN ||
-                    (tokens[line_begin].type == KEYWORD_TOKEN &&
-                    (strcmp(tokens[line_begin].content , "var") == 0 || strcmp(tokens[line_begin].content,"return")==0 || strcmp(tokens[line_begin].content,"yield") == 0)
-                    )   
-                )
-                {
-                    int idx = (int)k -1;
-                    int rp = 0;
-                    if(a)
-                        rp = match_token(idx,end,R_CURLY_BRACKET_TOKEN,tokens);
-                    else if(b)
-                        rp = match_token(idx,end,RParen_TOKEN,tokens);
-                    else if(c)
-                        rp = match_token(idx,end,END_LIST_TOKEN,tokens);
-                    if(rp == -1)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    
-
-                    size_t i = 0;
-                    line_end = rp;
-                    multiline.size = 0;
-                    for(i=begin;i<=(size_t)rp ;i++)
-                    {
-                        if(tokens[i].type != NEWLINE_TOKEN)
-                            token_vector_push(&multiline,tokens[i]);
-                    }
-                    //rp currently includes ending bracket on some line
-                    //that whole line should be included
-                    rp++;
-                    while(rp <= end )
-                    {
-                        if(tokens[rp].type == NEWLINE_TOKEN)
-                            break;
-                        else
-                            token_vector_push(&multiline,tokens[rp]);
-                        rp+=1;
-                        line_end++;
-                    }
-                    use_multiline = true;
-                    line_begin = 0;
-                    line_end = multiline.size-1;
-                    k = rp;//tokens before ith idx are handled
-                }
-                else if(a)//pop curly bracket only
-                    line_end -=1 ;
-                
-            }
-
-            line_size = line_end - line_begin +1;
-
-            if(use_multiline)
-            {
-                ctx->line_num = multiline.arr[0].ln;
-                ast = parseStmt(ctx,multiline.arr, line_begin,line_end);
-            }
-            else
-            {
-                ctx->line_num = tokens[line_begin].ln;
-                ast = parseStmt(ctx,tokens,line_begin,line_end);
-            }
-
-            if(ast->type==if_node)
-            {
-                token lptok;
-                lptok.type = LParen_TOKEN;
-                lptok.content = "(";
-                int if_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int if_end;
-                if(if_begin!=-1)
-                {
-                    if_end = match_token(if_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                    if(if_end == -1)
-                    {
-                      ctx->line_num = tokens[if_begin].ln;
-                      parseError(ctx,"SyntaxError","Error expected '}' to match this.");
-                    }
-                }
-                else
-                {
-                    if_begin = find_token_consecutive(newline_token,begin+line_size,end,tokens);
-                    if_end = find_token(newline_token,if_begin+1,end,tokens);
-                    ctx->line_num = tokens[line_begin].ln;
-                    if(if_end==-1)
-                        if_end = end+1;
-                }
-
-                if_begin += 1;
-                if_end -= 1;
-
-                pair* elifBlocks = NULL;
-                pair* elifConditions = NULL;
-                int elif_size = 0;
-                int elif_begin = find_token_consecutive(elif_token,if_end+2,end,tokens);
-                int elif_end = -1;
-                bool foundelif = false;
-                bool foundElse = false;
-                if(elif_begin!=-1)
-                    foundelif = true;
-                int last_elif_end = -1;
-                while(elif_begin!=-1)
-                {
-                    int p = find_token_consecutive(lptok,elif_begin+1,end,tokens);
-                    if(p==-1 || p!=elif_begin+1)
-                    {
-                        ctx->line_num = tokens[elif_begin].ln;
-                        parseError(ctx,"SyntaxError","Error expected '(' after else if");
-                    }
-                    int l = match_token(p,end,RParen_TOKEN,tokens);
-                    elifConditions = realloc(elifConditions,sizeof(pair)*(elif_size + 1));
-                    elifConditions[elif_size].x = p+1;
-                    elifConditions[elif_size].y = l-1;
-
-                    elif_begin = find_token_consecutive(bgscope_token,l+1,end,tokens);
-                    if(elif_begin==-1)
-                    {
-                        elif_begin = find_token_consecutive(newline_token,l+1,end,tokens);
-                        elif_end = find_token(newline_token,elif_begin+1,end,tokens);
-                        ctx->line_num = tokens[p].ln;
-                        elif_begin-=1;
-                        if(elif_end == -1)
-                            elif_end = end+1;
-
-                    }
-                    else
-                        elif_end = match_token(elif_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                    
-//                    elifBlocks.push_back(std::pair<int,int>(elif_begin+1,elif_end-1));
-                    elifBlocks = realloc(elifBlocks,sizeof(pair)*(elif_size+1));
-                    elifBlocks[elif_size].x = elif_begin+1;
-                    elifBlocks[elif_size].y = elif_end-1;
-                    elif_begin = find_token_consecutive(elif_token,elif_end+1,end,tokens);
-                    last_elif_end = elif_end-1;
-                    elif_size++;
-                }
-                int else_begin = -1;
-                if(foundelif)
-                    else_begin = find_token_consecutive(else_token,last_elif_end+2,end,tokens);
-                else
-                    else_begin = find_token_consecutive(else_token,if_end+2,end,tokens);
-                int else_end = -1;
-
-                if(else_begin!=-1)
-                {
-                    foundElse= true;
-                    ctx->line_num = tokens[else_begin].ln;
-                    int e = else_begin;
-                    else_begin = find_token_consecutive(bgscope_token,else_begin+1,end,tokens);
-                    if(else_begin==-1)
-                    {
-                        else_begin = find_token_consecutive(newline_token,e+1,end,tokens);
-                        if(else_begin == -1)
-                            parseError(ctx,"SyntaxError","Expected statement after else keyword");
-                        else_end = find_token(newline_token,else_begin+1,end,tokens);
-                        if(else_end == -1)
-                            else_end = end+1;
-
-                    }
-                    else
-                        else_end = match_token(else_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                    else_begin += 1;
-                    else_end -= 1;
-                }
-                if(foundelif && foundElse)
-                {
-                    ast->type = ifelifelse_node;
-                    for(int a=0;a<(int)elif_size;a++)
-                    {
-                        ctx->line_num = tokens[elifConditions[a].x].ln;
-                        add_child(ast->childs.arr[1],parseExpr(ctx,tokens,elifConditions[a].x,elifConditions[a].y));
-                    }
-
-                    bool ctxCopy = ctx->inif;
-                    ctx->inif = true;
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,if_begin,if_end));
-                    ctx->inif = ctxCopy;
-
-                    for(int a=0;a<(int)elif_size;a++)
-                    {
-                        int elif_begin = elifBlocks[a].x;
-                        int elif_end = elifBlocks[a].y;
-                        bool ctxCopy = ctx->inelif;
-                        ctx->inelif = true;
-                        Node* n = parse_block(ctx,tokens,elif_begin,elif_end);
-                        ctx->inelif = ctxCopy;
-                        nodeptr_vector_push(&(ast->childs),n);
-                    }
-                    ctxCopy = ctx->inelse;
-                    ctx->inelse = true;
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,else_begin,else_end));
-                    ctx->inelse = ctxCopy;
-                    begin = else_end+2;
-                    k = else_end+1;
-                }
-                else if(foundelif && !foundElse)
-                {
-                    ast->type = ifelif_node;
-                    for(int a=0;a<(int)elif_size;a++)
-                    {
-                        //vector<token> cond = {tokens.begin()+elifConditions[a].first,tokens.begin()+elifConditions[a].second+1};
-                        size_t cond_begin = elifConditions[a].x;
-                        size_t cond_end = elifConditions[a].y;
-                        ctx->line_num = tokens[cond_begin].ln;
-                        add_child(ast->childs.arr[1],parseExpr(ctx,tokens,cond_begin,cond_end));
-                    }
-                    bool ctxCopy = ctx->inif;
-                    ctx->inif = true;
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,if_begin,if_end));
-                    ctx->inif = ctxCopy;
-
-                    for(int a=0;a<(int)elif_size;a++)
-                    {
-                        int elifblock_begin = elifBlocks[a].x;
-                        int elifblock_end = elifBlocks[a].y;
-                        bool ctxCopy = ctx->inelif;
-                        ctx->inelif = true;
-                        Node* n = parse_block(ctx,tokens,elifblock_begin,elifblock_end);
-                        ctx->inelif = ctxCopy;
-                        nodeptr_vector_push(&(ast->childs),n);
-                    }
-                    begin=last_elif_end+2;
-                    k = last_elif_end+1;
-                }
-                else if(!foundelif && foundElse)
-                {
-                    ast->type = ifelse_node;
-                    bool ctxCopy = ctx->inif;
-                    ctx->inif = true;
-
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,if_begin,if_end));
-                    ctx->inif = ctxCopy;
-                    ctxCopy = ctx->inelse;
-                    ctx->inelse = true;
-
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,else_begin,else_end));
-                    ctx->inelse = ctxCopy;
-                    
-                    begin=else_end+2;
-                    k = else_end+1;
-                }
-                else if(!foundelif && !foundElse)
-                {
-                    ast->type = if_node;
-                    bool ctxCopy = ctx->inif;
-                    ctx->inif = true;
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,if_begin,if_end));
-                    ctx->inif = ctxCopy;
-                    
-                    begin=if_end+2;
-                    k = if_end+1;
-                }
-                if(elifConditions)
-                    free(elifConditions);
-                if(elifBlocks)
-                    free(elifBlocks);
-            }
-            else if(ast->type==func_node)
-            {
-                int func_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int func_end = -1;
-                if(func_begin==-1)
-                {
-                    func_begin = find_token_consecutive(newline_token,begin+line_size,end,tokens);
-                    if(func_begin==-1)
-                        parseError(ctx,"SyntaxError","Expected code block after function definition!");
-                    func_end = find_token(newline_token,func_begin+1,end,tokens);
-                    if(func_end==-1)
-                        parseError(ctx,"SyntaxError","Expected code block after function definition!");
-                }
-                else
-                    func_end = match_token(func_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                if(func_end==-1)
-                    parseError(ctx,"SyntaxError","Error missing '}' to end function definition.");
-                if(func_begin==-1)
-                    parseError(ctx,"SyntaxError","Error expected code block or line after function definition!");
-                func_begin += 1;
-                func_end -= 1;
-
-                if(ctx->infunc)
-                    parseError(ctx,"SyntaxError","Nested functions not allowed!");
-                if(!isValidCtxForFunc(ctx))
-                    parseError(ctx,"SyntaxError","Local functions not allowed!");
-                ctx->found_yield = false;
-                const char* aux = ctx->curr_sym;
-                if(!ctx->inclass)
-                {
-                    ctx->curr_sym = ast->childs.arr[1]->val;
-                    str_vector v;
-                    str_vector_init(&v);
-                    refgraph_emplace(ctx->reference_graph,strdup(ast->childs.arr[1]->val),v);
-                }
-                ctx-> infunc = true;
-                
-                nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,func_begin,func_end));
-                ctx->infunc = false;
-                if(!ctx->inclass)
-                    ctx->curr_sym = (aux);
-
-                if(ctx->found_yield)
-                    ast->type = coro_node;
-
-
-                begin=func_end+2;
-                k = func_end+1;
-            }
-            else if(ast->type==class_node || ast->type==extclass_node)
-            {
-                int class_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int class_end = -1;
-                if(class_begin==-1)
-                {
-                    parseError(ctx,"SyntaxError","Error expected brackets {} after class definition!");
-                }
-                else
-                    class_end = match_token(class_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                if(!atGlobalLevel(ctx))
-                    parseError(ctx,"SyntaxError","Class declartions must be at global scope or in a namespace!");
-                class_begin += 1;
-                class_end -= 1;
-                ctx->inclass = true;
-                const char* aux = ctx->curr_sym;
-                ctx->curr_sym = ast->childs.arr[1]->val;
-
-                str_vector v;
-                str_vector_init(&v);
-                refgraph_emplace(ctx->reference_graph,strdup(ast->childs.arr[1]->val),v);
-                
-                if(ast->type == class_node)
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,class_begin,class_end));
-                else
-                    nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,class_begin,class_end));
-                
-                //backtrack
-                //important: change if planning to support nested classes
-                ctx->inclass = false;
-                ctx->curr_sym = (aux);
-                
-                begin=class_end+2;
-                k = class_end+1;
-            }
-            else if(ast->type==namespace_node)
-            {
-                int nm_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int nm_end = -1;
-                if(nm_begin==-1)
-                {
-                    ctx->line_num = tokens[begin].ln;
-                    parseError(ctx,"SyntaxError","Error expected {} after namespace keyword");
-                }
-                else
-                    nm_end = match_token(nm_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                if(!atGlobalLevel(ctx))
-                    parseError(ctx,"SyntaxError","Namespace declaration must be at global scope or within another namespace!");
-                nm_begin += 1;
-                nm_end -= 1;
-
-                //const char* prefix = NULL;
-                size_t len = 0;
-                for(size_t i = 0; i < ctx->prefixes.size; i++)
-                    len += strlen(ctx->prefixes.arr[i]);
-                char* prefix = malloc(sizeof(char)*(len+1));
-                size_t idx = 0;
-                for(size_t i = 0; i < ctx->prefixes.size; i++)
-                {
-                    strcpy(prefix + idx,ctx->prefixes.arr[i]);
-                    idx += strlen(ctx->prefixes.arr[i]);
-                }
-                char* tmp = prefix;
-                prefix = merge_str(prefix,ast->childs.arr[1]->val);
-                free(tmp);
-                tmp = prefix;
-                prefix = merge_str(prefix,"::");
-                free(tmp);
-                str_vector_push(&ctx->prefixes,prefix);
-                //with "namespaceName::"
-                nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,nm_begin,nm_end));
-        
-                str_vector_pop(&ctx->prefixes,&tmp);
-                free(tmp);
-                begin = nm_end+2;
-                k = nm_end+1;
-            }
-            else if(ast->type==while_node || ast->type==dowhile_node || ast->type==for_node || ast->type == dfor_node || ast->type==foreach_node)//loops
-            {
-                int loop_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int loop_end;
-                if(loop_begin==-1)
-                {
-                    loop_begin = find_token_consecutive(newline_token,begin+line_size,end,tokens);
-                    loop_end = find_token(newline_token,loop_begin+1,end,tokens);
-                    if(loop_end==-1)
-                        loop_end = end+1;
-                }
-                else
-                    loop_end = match_token(loop_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                
-                loop_begin += 1;
-                loop_end -= 1;
-                bool b = ctx->inloop;
-                ctx->inloop = true;
-                nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,loop_begin,loop_end));//inwhile = true
-                ctx->inloop = b;
-                
-                begin=loop_end+2;
-                k = loop_end+1;
-            }
-            else if(ast->type==trycatch_node)//try catch
-            {
-                int try_begin = find_token_consecutive(bgscope_token,begin+line_size,end,tokens);
-                int try_end = -1;
-                if(try_begin==-1)
-                {
-                    try_begin = find_token_consecutive(newline_token,begin+line_size,end,tokens);
-                    try_end = find_token(newline_token,try_begin+1,end,tokens);
-                    if(try_end==-1)
-                        parseError(ctx,"SyntaxError","Error expected a code block or line after try!");
-                }
-                else
-                    try_end = match_token(try_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-
-                try_begin += 1;
-                try_end -= 1;
-
-                token CATCH_TOK;
-                CATCH_TOK.type = KEYWORD_TOKEN;
-                CATCH_TOK.content = "catch";
-                const char* catchId ;
-                int catch_begin = find_token_consecutive(CATCH_TOK,try_end+2,end,tokens);
-                int catch_end = -1;
-                if(catch_begin!=-1)
-                {
-                    ctx->line_num = tokens[catch_begin].ln;
-                    if(catch_begin+4 > end)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    catch_begin+=1;
-                    if(tokens[catch_begin].type!=LParen_TOKEN)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    catch_begin+=1;
-                    if(tokens[catch_begin].type!=ID_TOKEN)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    catchId = tokens[catch_begin].content;
-                    catch_begin+=1;
-                    if(tokens[catch_begin].type!=RParen_TOKEN)
-                        parseError(ctx,"SyntaxError","Invalid Syntax");
-                    catch_begin+=1;
-                    catch_begin = find_token_consecutive(bgscope_token,catch_begin,end,tokens);
-                    int e = catch_begin;
-                    if(catch_begin==-1)
-                    {
-                        catch_begin = find_token_consecutive(newline_token,e+1,end,tokens);
-                        catch_end = find_token(newline_token,catch_begin+1,end,tokens);
-                        if(catch_end==-1)
-                            parseError(ctx,"SyntaxError","Error expected code block or line after catch");
-                    }
-                    else
-                        catch_end = match_token(catch_begin,end,R_CURLY_BRACKET_TOKEN,tokens);
-                }
-                else
-                {
-                    parseError(ctx,"SyntaxError","Error expected catch block after try{}!");
-                }
-                catch_begin += 1;
-                catch_end -= 1;
-                nodeptr_vector_push(&(ast->childs),new_node(id_node,strdup(catchId)));
-                bool ctxCopy = ctx->intry;
-                ctx->intry = true;
-                nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,try_begin,try_end));
-                ctx->intry = ctxCopy;
-                ctxCopy = ctx->incatch;
-                ctx->incatch = true;
-                nodeptr_vector_push(&(ast->childs),parse_block(ctx,tokens,catch_begin,catch_end));
-                ctx->incatch = ctxCopy;
-                
-                begin=catch_end+2;
-                k = catch_end+1;
-            }
-            else if(ast->type==break_node || ast->type==continue_node)
-            {
-                if(!ctx->inloop)
-                    parseError(ctx,"SyntaxError","Error use of break or continue not allowed outside loop!");
-                begin = k+1;
-            }
-            else if(ast->type==return_node)
-            {
-                if(!ctx->infunc)
-                    parseError(ctx,"SyntaxError","Error use of return statement outside functon!");
-                begin = k+1;
-            }
-            else if(ast->type==import_node)
-            {
-                const char* str = ast->childs.arr[1]->val;
-                if(ast->childs.arr[1]->type!=id_node)
-                {
-                    Node* A;
-                    if( str_vector_search(ctx->files,str) != -1)
-                    {
-                        A = new_node(file_node,"");
-                        add_child(A,new_node(line_node,int64_to_str(ctx->line_num)));
-                        add_child(A,new_node(str_node,strdup(str)));
-                        add_child(A,new_node(eop_node,""));
-                    }
-                    else
-                    {
-                        char* text = readfile(str);
-                        if(!text)
-                            parseError(ctx,"ImportError",strerror(errno));
-                        str_vector_push(ctx->files,strdup(str));
-                        str_vector_push(ctx->sources,strdup(text));
-                        const char* F = ctx->filename;
-                        size_t K = ctx->line_num;
-                        ctx->filename = str;
-                        ctx->line_num = 1;
-                        lexer_ctx lex;
-                        zuko_src* tmp = create_source(ctx->filename,text);
-                        token_vector t = tokenize(&lex,tmp,true,0,0);
-                        if(lex.had_error)
-                        {
-                            ctx->filename = F;
-                            ctx->line_num = K;
-                            //error was already printed
-                            exit(1);
-                        }
-                        A = new_node(file_node,"");
-                        add_child(A,new_node(line_node,int64_to_str(K)));
-                        add_child(A,new_node(str_node,strdup(str)));
-                        Node* subast = parse_block(ctx,t.arr,0,t.size-1);
-                        add_child(A,subast);
-                        zuko_src_destroy(tmp);
-                        token_vector_destroy(&t);
-                        ctx->filename = F;
-                        ctx->line_num = K;
-                    }
-                    begin = k+1;
-                    delete_ast(ast);
-                    ast = A;
-                }
-                else
-                {
-                    begin = k+1;
-                }
-            }
-            else
-                begin = k+1;
-
-            if(!final)
-            {
-                final = ast;
-                e = final;
-            }
-            else
-            {
-                add_child(e,ast);
-                e = e->childs.arr[e->childs.size-1];
-            }
-        }
-        k+=1;
+        PARSER_SHIFT_ASSIGN_RETVAL(args, func_decl_args);
     }
-    add_child(e,new_node(eop_node,""));
-    free(multiline.arr);
-    return final;
-}
+    PARSER_EXPECT(RParen_TOKEN);
+    int n = optional_newlines(ctx);
+    PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
+    PARSER_SHIFT(body, block);
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
 
-void parser_destroy(parser_ctx* ctx)
+    FuncNode* stmt = create_func_node(&ctx->arena, fn_name, (FuncArgNode*)args, (BlockNode*)body, ln);
+    return stmt;
+}
+Node* assign_stmt(parser * restrict ctx, Node* lhs)
 {
-    str_vector_destroy(&ctx->prefixes);
-    free(ctx);
+    // assign_stmt -> lval EQ expr
+    //              | lval ADD_EQ expr
+    //              | lval SUB_EQ expr
+    //              | lval MUL_EQ expr
+    //              | lval DIV_EQ expr
+
+    token t;
+    PARSER_GET_TOKEN(t);
+    if(t.type == EQ_TOKEN)
+    {
+        PARSER_SHIFT(rhs, expr);
+        Node* ret = (Node*)create_assign_node(&ctx->arena, lhs, rhs, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(ret);
+        return ret;
+    }
+    else if(t.type == ADD_EQ_TOKEN)
+    { 
+        PARSER_SHIFT(rhs, expr);
+        Node* ret = (Node*)create_add_assign_node(&ctx->arena, lhs, rhs, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(ret);
+        return ret;
+    }
+    else if(t.type == SUB_EQ_TOKEN)
+    { 
+        PARSER_SHIFT(rhs, expr);
+        Node* ret = (Node*)create_sub_assign_node(&ctx->arena, lhs, rhs, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(ret);
+        return ret;
+    }
+    else if(t.type == MUL_EQ_TOKEN)
+    { 
+        PARSER_SHIFT(rhs, expr);
+        Node* ret = (Node*)create_mul_assign_node(&ctx->arena, lhs, rhs, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(ret);
+        return ret;
+    }
+    else if(t.type == DIV_EQ_TOKEN)
+    { 
+        PARSER_SHIFT(rhs, expr);
+        Node* ret = (Node*)create_div_assign_node(&ctx->arena, lhs, rhs, ctx->lexer.line_num);
+        CREATE_NODE_OOM_ERROR(ret);
+        return ret;
+    }
+    PARSE_ERROR("For assignment statement, expected '=' after lhs ");
+    return NULL;
+}   
+bool is_binop1(token_type type)
+{
+    return (type == AND_TOKEN || type == OR_TOKEN || type == IS_TOKEN);
+}
+bool is_binop5(token_type type)
+{
+    return (type == DIV_TOKEN || type == MOD_TOKEN || type == MUL_TOKEN);
+}
+bool is_binop4(token_type type)
+{
+    return (type == ADD_TOKEN || type == SUB_TOKEN);
+}
+bool is_binop3(token_type type)
+{
+    return (type == BITWISE_XOR_TOKEN || type == BITWISE_AND_TOKEN || type == LSHIFT_TOKEN || type == RSHIFT_TOKEN
+            );
+}
+bool is_binop2(token_type type)
+{
+    return (type ==  LT_TOKEN || type == LTE_TOKEN || type == GT_TOKEN || type == GTE_TOKEN || type == EQUAL_OP_TOKEN || type == NOT_EQUAL_OP_TOKEN);
+}
+NodeType binop1_to_node_type(token_type type)
+{
+    if(type == AND_TOKEN)
+        return and_node;
+    else if(type == OR_TOKEN)
+        return or_node;
+    else if(type == IS_TOKEN)
+        return is_node;
+    return end_node;
+}
+NodeType binop2_to_node_type(token_type type)
+{
+    if(type == LT_TOKEN)
+        return lt_node;
+    else if(type == LTE_TOKEN)
+        return lte_node;
+    else if(type == GT_TOKEN)
+        return gt_node;
+    else if(type == GTE_TOKEN)
+        return gte_node;
+    else if(type == EQUAL_OP_TOKEN)
+        return equal_node;
+    else if(type == NOT_EQUAL_OP_TOKEN)
+        return noteq_node;
+    return end_node;
+}
+NodeType binop3_to_node_type(token_type type)
+{
+    if(type == BITWISE_XOR_TOKEN)
+        return xor_node;
+    else if(type == BITWISE_AND_TOKEN)
+        return and_node;
+    return end_node;
+}
+NodeType binop4_to_node_type(token_type type)
+{
+    if(type == ADD_TOKEN)
+        return add_node;
+    else if(type == SUB_TOKEN)
+        return sub_node;
+    return end_node;
+}
+NodeType binop5_to_node_type(token_type type)
+{
+    if(type == DIV_TOKEN)
+        return div_node;
+    else if(type == MOD_TOKEN)
+        return mod_node;
+    else if(type == MUL_TOKEN)
+        return mul_node;
+    return end_node;
+}
+Node* expr(parser* ctx)
+{
+    // expr -> A
+    PARSER_SHIFT(n, A);
+    return n;
+}
+Node* A(parser* ctx)
+{
+    // A -> B (binop1 B)*
+    PARSER_SHIFT(lhs, B);
+    Node* result = lhs;
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while( t.type == AND_TOKEN || t.type == OR_TOKEN || t.type == IS_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(rhs, B);
+        Node* new_result = (Node*)create_binop_node(&ctx->arena, binop1_to_node_type(t.type), result, rhs);
+        result = new_result;
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* B(parser* ctx)
+{
+    // B -> C (binop1 C)*
+
+    PARSER_SHIFT(lhs, C);
+    Node* result = lhs;
+    token t;
+    PARSER_PEEK_TOKEN(t); 
+    
+    while(is_binop2(t.type))
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(rhs, C);
+        Node* new_result = (Node*)create_binop_node(&ctx->arena, binop2_to_node_type(t.type), result, rhs);
+        result = new_result;
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* C(parser* ctx)
+{
+    // C -> D (binop1 D)*
+
+    PARSER_SHIFT(lhs, D);
+    Node* result = lhs;
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while(is_binop3(t.type))
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(rhs, D);
+        Node* new_result = create_binop_node(&ctx->arena, binop3_to_node_type(t.type), lhs, rhs);
+        result = new_result;
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* D(parser* ctx)
+{
+    // D -> E (binop1 E)*
+
+    PARSER_SHIFT(lhs, E);
+    Node* result = lhs;
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while(is_binop4(t.type))
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(rhs, E);
+        Node* new_result = create_binop_node(&ctx->arena, binop4_to_node_type(t.type), lhs, rhs);
+        result = new_result;
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* E(parser* ctx)
+{
+    // E -> F (binop1 F)*
+
+    PARSER_SHIFT(lhs, F);
+    Node* result = lhs;
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while(is_binop5(t.type))
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(rhs, F);
+        Node* new_result = create_binop_node(&ctx->arena, binop5_to_node_type(t.type), lhs, rhs);
+        result = new_result;
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* F(parser* ctx)
+{
+    // F -> SUB G | NOT G | COMPLEMENT G | G
+
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    if(t.type == NOT_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(to_not, G);
+        Node* result = create_unaryop_node(&ctx->arena, not_node, to_not);
+        return result;
+    }
+    else if(t.type == SUB_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(to_neg, G);
+        Node* result = create_unaryop_node(&ctx->arena, neg_node, to_neg);
+        return result;
+    }
+    else if(t.type == COMPLEMENT_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT(to_complement, G);
+        Node* result = create_unaryop_node(&ctx->arena, complement_node, to_complement);
+        return result;
+    }
+    return G(ctx);
+}
+Node* G(parser* ctx)
+{
+    // G -> H ( DOT id_or_fn_call | BEGIN_LIST expr END_LIST | NAMESPACE_MEMB ID)*
+
+    PARSER_SHIFT(result, H);
+
+    token t;
+    PARSER_PEEK_TOKEN(t);
+    while( (t.type == BEGIN_LIST_TOKEN | t.type==LParen_TOKEN | t.type == DOT_TOKEN || t.type == NAMESPACE_MEMB_TOKEN))
+    {
+        PARSER_CONSUME_PEEKED();
+        if(t.type == DOT_TOKEN)
+        {
+            PARSER_STORE_EXPECT(id_token, ID_TOKEN);
+            char* mname = id_token.content;
+            Node* tmp = create_id_node(&ctx->arena, mname);
+            Node* memb = create_binop_node(&ctx->arena, memb_node, result, tmp);
+            result = memb;
+        }
+        else if(t.type == NAMESPACE_MEMB_TOKEN)
+        {
+            PARSER_STORE_EXPECT(id_token,ID_TOKEN);
+            if(result->type != id_node)
+                PARSE_ERROR("Error namespace member operator '::' used after non-identifier!");
+            size_t len1 = strlen(((IdNode*)result)->val);
+            size_t len2 = strlen(id_token.content);
+            char* concat = arena_alloc(&ctx->arena, sizeof(char) * (strlen(((IdNode*)result)->val) + 2 + strlen(id_token.content) + 1)  );
+            memcpy(concat, ((IdNode*)result)->val, len1);
+            concat[len1] = ':';
+            concat[len1 + 1] = ':';
+            memcpy(concat + len1 + 2, id_token.content, len2);
+            concat[len1 + len2 + 2 ] = 0;
+            ((IdNode*)result)->val = concat;
+        }
+        else if(t.type == LParen_TOKEN)
+        {
+            Node* args = NULL;
+            PARSER_PEEK_TOKEN(t);
+            if(t.type == RParen_TOKEN)
+                ;
+            else
+            {
+                PARSER_SHIFT_ASSIGN_RETVAL(args, comma_separated_expr);
+            }
+            PARSER_EXPECT(RParen_TOKEN);
+            CallNode* fn_call = create_call_node(&ctx->arena, result, args, t.ln);
+            result = (Node*)fn_call;
+        }
+        else
+        {
+            PARSER_SHIFT(idx, expr);
+            PARSER_EXPECT(END_LIST_TOKEN);
+            Node* index_op = create_binop_node(&ctx->arena, index_node, result, idx);
+            result = index_op;
+        }
+        PARSER_PEEK_TOKEN(t);
+    }
+    return result;
+}
+Node* H(parser* ctx)
+{
+    /*
+     H -> NUM | 
+     FLOAT |
+     BOOL |
+     BYTE |
+     STRING |
+     ID |
+     LPAREN A RPAREN |
+     fn_call_stmt |
+     BEGIN_LIST comma_separated_expr? END_LIST |
+     L_CURLY_BRACKET comma_separated_keyval_pairs? R_CURLY_BRACKET
+     */
+    token t;
+    PARSER_GET_TOKEN(t);
+    if(t.type == NUM_TOKEN)
+        return create_num_node(&ctx->arena, t.content);
+    else if(t.type == FLOAT_TOKEN)
+        return create_float_node(&ctx->arena, t.content);
+    else if(t.type == BYTE_TOKEN)
+        return create_byte_node(&ctx->arena, t.content);
+    else if(t.type == BOOL_TOKEN)
+        return create_bool_node(&ctx->arena, (strcmp(t.content,"true") == 0) ? "true" : "false");
+    else if(t.type == STRING_TOKEN)
+        return create_str_node(&ctx->arena, t.content);
+    else if(t.type == NIL_TOKEN)
+        return create_nil_node(&ctx->arena);
+    else if(t.type == ID_TOKEN)
+    {
+        add_sym_ref(ctx, t.content); // try to add an entry in the refgraph, this id might mark some function/class as used instead of dead
+        if(ctx-> namespace_name) // if inside a namespace then a reference to some namespace member 'x' actually means namespace::x 
+        {
+            snprintf(ctx->buffer, 256, "%s::%s",ctx->namespace_name, t.content);
+            add_sym_ref(ctx, ctx->buffer);
+        }
+        return create_id_node(&ctx->arena, t.content);
+    }
+    else if(t.type == LParen_TOKEN)
+    {
+        PARSER_SHIFT(n, expr);
+        PARSER_EXPECT(RParen_TOKEN);
+        return n;
+    }
+    else if(t.type == BEGIN_LIST_TOKEN)
+    {
+        PARSER_PEEK_TOKEN(t);
+        if(t.type == END_LIST_TOKEN)
+        {
+            PARSER_CONSUME_PEEKED();
+            return create_list_node(&ctx->arena, NULL); //empty list
+        }
+        PARSER_SHIFT(values, comma_separated_expr);
+        PARSER_EXPECT(END_LIST_TOKEN);
+        return create_list_node(&ctx->arena, values);
+    }
+    else if(t.type == L_CURLY_BRACKET_TOKEN)
+    {
+        PARSER_PEEK_TOKEN(t);
+        if(t.type == R_CURLY_BRACKET_TOKEN)
+        {
+            PARSER_CONSUME_PEEKED();
+            return create_dict_node(&ctx->arena, NULL, NULL); 
+        }
+        PARSER_SHIFT(tmp, dictionary);
+        return tmp;
+    }
+    extern const char* tokentype_to_content[];
+    snprintf(ctx->buffer,sizeof(ctx->buffer), "Unexpected token '%s' in expression",tokentype_to_content[t.type]);
+    PARSE_ERROR(ctx->buffer);
+    return NULL;
+}
+Node* comma_separated_expr(parser* ctx)
+{
+    // comma_separated_expr -> expr (COMMA expr)*
+
+    Node* list = NULL; // singly linked list
+    size_t len = 0;
+    token t;
+    PARSER_SHIFT(elem, expr);
+    add_slist_elem(&list, elem);
+    PARSER_PEEK_TOKEN(t);
+    while(t.type == COMMA_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT_ASSIGN_RETVAL(elem, expr);
+        add_slist_elem(&list, elem);
+        PARSER_PEEK_TOKEN(t);
+    }
+    return list;
+}
+Node* dictionary(parser* ctx)
+{
+    // dictionary -> keyval_pair (COMMA keyval_pair)* R_CURLY_BRACKET
+    token t;
+    PARSER_SHIFT(key, expr);
+    PARSER_EXPECT(COLON_TOKEN);
+    PARSER_SHIFT(value, expr);
+    Node* keys = NULL;
+    Node* values = NULL;
+    size_t keys_len = 0;
+    size_t values_len = 0;
+    add_slist_elem(&keys, key);
+    add_slist_elem(&values, value);
+    PARSER_PEEK_TOKEN(t);
+    while(t.type == COMMA_TOKEN)
+    {
+        PARSER_CONSUME_PEEKED();
+        PARSER_SHIFT_ASSIGN_RETVAL(key, expr);
+        PARSER_EXPECT(COLON_TOKEN);
+        PARSER_SHIFT_ASSIGN_RETVAL(value, expr);
+        add_slist_elem(&keys, key);
+        add_slist_elem(&values, value);
+        PARSER_PEEK_TOKEN(t);
+    }
+    PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
+    return create_dict_node(&ctx->arena, keys, values);
 }
