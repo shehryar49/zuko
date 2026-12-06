@@ -72,7 +72,7 @@ void extractSymRef(str_vector* ref,refgraph* graph)//gives the names of symbols 
 {
     str_vector q;
     str_vector_init(&q);
-    str_vector_push(&q,".main");
+    str_vector_push(&q,".root");
     //there is no incoming edge on .main
     //ref.emplace(".main",true);
     const char* curr;
@@ -161,7 +161,7 @@ int find_compiled_function(ptr_vector* vec,const char* name)
     for(size_t i = 0; i < vec->size; i++)
     {
         compiled_fn* fn = vec->arr[i];
-        if(strcmp(fn->fn_node->childs.arr[1]->val,name)==0)
+        if(strcmp(fn->fn_node->name,name)==0)
             return i;
     }
     return -1;
@@ -211,6 +211,7 @@ void add_lntable_entry(compiler_ctx* ctx,size_t opcodeIdx)
     byte_src tmp = {ctx->fileTOP,ctx->line_num};
     lntable_emplace(ctx->line_num_table,opcodeIdx,tmp);
 }
+char* merge_str(const char*,const char*);
 int32_t add_builtin_to_vm(const char* name)
 {
     size_t index;
@@ -267,129 +268,140 @@ int32_t resolve_name(compiler_ctx* ctx,const char* name,bool* isglobal,bool blow
 }
 
 int32_t foo;
+
+#define AS_NODE_PTR(x, y, z) x* y = (x*)z;
 void expr_bytecode(compiler_ctx* ctx,Node* ast)
 {
     zobject reg;
-    if (ast->childs.size == 0)
+    if (ast->type == num_node)
     {
-        if (ast->type == num_node)
+        AS_NODE_PTR(NumNode, n, ast);
+        if (is_int32(n->val))
         {
-            const char* n = ast->val;
-            if (is_int32(n))
-            {
-                instruction(ctx,LOAD_INT32);
-                i32_operand(ctx,str_to_int32(n));
-            }
-            else if (is_int64(n))
-            {
-                int64_t tmp = str_to_int64(n);
-                instruction(ctx,LOAD_INT64);
-                i64_operand(ctx,tmp);
-            }
-            else
-            {
-                char buffer[50];
-                snprintf(buffer,50,"Error integer %s causes overflow!",n);
-                compileError(ctx,"OverflowError", buffer);
-            }
-            return;
+            instruction(ctx,LOAD_INT32);
+            i32_operand(ctx,str_to_int32(n -> val));
         }
-        else if (ast->type == float_node)
+        else if (is_int64(n -> val))
         {
-            const char* n = ast->val;
-            double tmp = str_to_double(n);
-            zbytearr_push(&ctx->bytecode,LOAD_DOUBLE);
-            zbytearr_resize(&ctx->bytecode,ctx->bytecode.size+8);
-            memcpy(ctx->bytecode.arr+ctx->bytes_done+1,&tmp,8);
-            ctx->bytes_done+=9;
-            return;
+            int64_t tmp = str_to_int64(n -> val);
+            instruction(ctx,LOAD_INT64);
+            i64_operand(ctx,tmp);
         }
-        else if (ast->type ==  bool_node)
+        else
         {
-            const char* n = ast->val;
-            instruction(ctx,strcmp(n,"true") ? LOAD_FALSE : LOAD_TRUE);;
-            return;
+            char buffer[50];
+            snprintf(buffer,50,"Error integer %s causes overflow!",n ->val);
+            compileError(ctx,"OverflowError", buffer);
         }
-        else if (ast->type == str_node)
+        return;
+    }
+    else if (ast->type == float_node)
+    {
+        AS_NODE_PTR(FloatNode, n, ast);
+        double tmp = str_to_double(n->val);
+        zbytearr_push(&ctx->bytecode,LOAD_DOUBLE);
+        zbytearr_resize(&ctx->bytecode,ctx->bytecode.size+8);
+        memcpy(ctx->bytecode.arr+ctx->bytes_done+1,&tmp,8);
+        ctx->bytes_done+=9;
+        return;
+    }
+    else if (ast->type ==  bool_node)
+    {
+        AS_NODE_PTR(BoolNode, n, ast);
+        instruction(ctx, (n -> value) ? LOAD_FALSE : LOAD_TRUE);;
+        return;
+    }
+    else if (ast->type == str_node)
+    {
+        AS_NODE_PTR(StrNode, n, ast);
+        instruction(ctx,LOAD_STR);
+        foo = add_to_vm_strings(n ->val);
+        i32_operand(ctx,foo);
+        return;
+    }
+    else if (ast->type == nil_node)
+    {
+        instruction(ctx,LOAD_NIL);
+        return;
+    }
+    else if (ast->type == id_node)
+    {
+        AS_NODE_PTR(IdNode, n, ast);
+        const char* name = n -> val;
+        bool isGlobal = false;
+        bool isSelf = false;
+        foo = resolve_name(ctx,name,&isGlobal,true,&isSelf);
+        if(isSelf)
         {
-            instruction(ctx,LOAD_STR);
-            foo = add_to_vm_strings(ast->val);
+            add_lntable_entry(ctx,ctx->bytes_done);
+            instruction(ctx,SELFMEMB);
+            foo = add_to_vm_strings(name);
             i32_operand(ctx,foo);
             return;
         }
-        else if (ast->type == nil_node)
+        else if(!isGlobal)
         {
-            instruction(ctx,LOAD_NIL);
+            instruction(ctx,LOAD_LOCAL);
+            i32_operand(ctx,foo);
             return;
         }
-        else if (ast->type == id_node)
+        else
         {
-            const char* name = ast->val;
-            bool isGlobal = false;
-            bool isSelf = false;
-            foo = resolve_name(ctx,name,&isGlobal,true,&isSelf);
-            if(isSelf)
-            {
-                add_lntable_entry(ctx,ctx->bytes_done);
-                instruction(ctx,SELFMEMB);
-                foo = add_to_vm_strings(ast->val);
-                i32_operand(ctx,foo);
-                return;
-            }
-            else if(!isGlobal)
-            {
-                instruction(ctx,LOAD_LOCAL);
-                i32_operand(ctx,foo);
-                return;
-            }
-            else
-            {
-                instruction(ctx,LOAD_GLOBAL);
-                i32_operand(ctx,foo);
-                return;
-            }
-        }
-        else if (ast->type == byte_node)
-        {
-            instruction(ctx,LOAD_BYTE);
-            zbytearr_push(&ctx->bytecode,hex_to_uint8(ast->val));
-            ctx->bytes_done++;
+            instruction(ctx,LOAD_GLOBAL);
+            i32_operand(ctx,foo);
             return;
         }
-
     }
+    else if (ast->type == byte_node)
+    {
+        AS_NODE_PTR(ByteNode, n, ast);
+        instruction(ctx,LOAD_BYTE);
+        zbytearr_push(&ctx->bytecode,hex_to_uint8(n->val));
+        ctx->bytes_done++;
+        return;
+    }
+
+
     if (ast->type == list_node)
     {
-        
-        for (size_t k = 0; k < ast->childs.size; k += 1)
+        AS_NODE_PTR(ListNode, n, ast); 
+        int32_t size = 0;
+        for (Node* p = n->elems ; p;  p = p -> next)
         {
-            expr_bytecode(ctx,ast->childs.arr[k]);
+            expr_bytecode(ctx, p);
+            size++;
         }
         zbytearr_push(&ctx->bytecode,LOAD);
         zbytearr_push(&ctx->bytecode,'j');
-        foo = ast->childs.size;
-        i32_operand(ctx,foo);
+        i32_operand(ctx, size);
         ctx->bytes_done += 2;
         return;
     }
     if (ast->type == dict_node)
     {
-        
-        for (size_t k = 0; k < ast->childs.size; k += 1)
+        AS_NODE_PTR(DictNode, n, ast);
+        int32_t size = 0;
+        Node* key = n->keys;
+        Node* value = n->values;
+        while(key && value)
         {
-            expr_bytecode(ctx,ast->childs.arr[k]);
+            expr_bytecode(ctx, key);
+            expr_bytecode(ctx, value);
+            size++;
         }
         add_lntable_entry(ctx,ctx->bytes_done);//runtime errors can occur
         zbytearr_push(&ctx->bytecode,LOAD);
         zbytearr_push(&ctx->bytecode,'a');
-        foo = ast->childs.size / 2;//number of key value pairs in dictionary
-        i32_operand(ctx,foo);
+        i32_operand(ctx, size);
         ctx->bytes_done += 2;
         return;
     }
     if (ast->type == add_node)
     {
-        if(ast->childs.arr[0]->type == id_node && ast->childs.arr[1]->type == num_node && is_int32(ast->childs.arr[1]->val))
+        AS_NODE_PTR(BinOpNode, n, ast);
+        
+        /* IMPORTANT: ENABLE this optimization later
+         * if(n->lhs->type == id_node && n->rhs->type == num_node && is_int32(ast->childs.arr[1]->val))
         {
             bool self1 = false;
             bool is_global1;
@@ -405,9 +417,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
                 return;
             }
             
-        }
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        }*/
+        expr_bytecode(ctx, n-> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,ADD);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -415,7 +427,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == sub_node)
     {
-        if(ast->childs.arr[0]->type == id_node && ast->childs.arr[1]->type == num_node && is_int32(ast->childs.arr[1]->val))
+        AS_NODE_PTR(BinOpNode, n, ast);
+        /*if(ast->childs.arr[0]->type == id_node && ast->childs.arr[1]->type == num_node && is_int32(ast->childs.arr[1]->val))
         {
             bool self1 = false;
             bool is_global1;
@@ -431,9 +444,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
                 return;
             }
             
-        }
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        }*/
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,SUB);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -442,9 +455,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == div_node)
     {
-        
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,DIV);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -452,8 +465,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == mul_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,MUL);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -461,8 +475,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == xor_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,XOR);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -470,8 +485,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == mod_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,MOD);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -479,8 +495,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == lshift_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,LSHIFT);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -488,8 +505,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == rshift_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);     
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,RSHIFT);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -497,8 +515,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == bitwiseand_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,BITWISE_AND);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -506,8 +525,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == bitwiseor_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast); 
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,BITWISE_OR);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -515,35 +535,39 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == memb_node)
     {
-        
-        if (ast->childs.arr[1]->type == call_node)
+        AS_NODE_PTR(BinOpNode, n, ast); 
+ 
+        if (n->rhs->type == call_node)
         {
-            Node* callnode = ast->childs.arr[1];
-
-            expr_bytecode(ctx,ast->childs.arr[0]);
-            Node* args = callnode->childs.arr[2];
-            for (size_t f = 0; f < args->childs.size; f += 1)
+            AS_NODE_PTR(CallNode, callnode, n -> rhs);
+            expr_bytecode(ctx, n -> lhs);
+            Node* arg = callnode->args;
+            uint8_t size = 0;
+            while (arg)
             {
-                expr_bytecode(ctx,args->childs.arr[f]);
+                expr_bytecode(ctx, arg);
+                arg = arg -> next;
+                size++;
             }
             zbytearr_push(&ctx->bytecode,CALLMETHOD);
             add_lntable_entry(ctx,ctx->bytes_done);
             byte_src tmp;
-            const char* memberName = callnode->childs.arr[1]->val;
+            const char* memberName = ((IdNode*)callnode->fn) -> val; // safe becaue this is guaranteed by the grammar (DOT id)
             foo = add_to_vm_strings(memberName);
             i32_operand(ctx,foo);
-            zbytearr_push(&ctx->bytecode,args->childs.size);
+            zbytearr_push(&ctx->bytecode, size);
             ctx->bytes_done += 2;
             return;
         }
         else
         { 
-            expr_bytecode(ctx,ast->childs.arr[0]);
+            expr_bytecode(ctx, n -> lhs);
             add_lntable_entry(ctx,ctx->bytes_done);
             zbytearr_push(&ctx->bytecode,MEMB);
-            if (ast->childs.arr[1]->type != id_node)
+            if (n->rhs->type != id_node)
                 compileError(ctx,"SyntaxError", "Invalid Syntax");
-            const char* name = ast->childs.arr[1]->val;
+            AS_NODE_PTR(IdNode, id_node, n -> rhs);
+            const char* name = id_node ->val;
             foo = add_to_vm_strings(name);
             i32_operand(ctx,foo);
             ctx->bytes_done++;
@@ -552,7 +576,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == and_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
         zbytearr_push(&ctx->bytecode,JMPIFFALSENOPOP);
         sizet_vector_push(&ctx->and_jumps,ctx->bytes_done);
         int32_t I = ctx->bytecode.size;
@@ -562,7 +587,7 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
         zbytearr_push(&ctx->bytecode,0);
         ctx->bytes_done+=5;
         size_t before = ctx->bytes_done;
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        expr_bytecode(ctx, n -> rhs);
         size_t after = ctx->bytes_done;
         foo = after-before;
         memcpy(ctx->bytecode.arr+I,&foo,sizeof(int32_t));
@@ -570,8 +595,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == is_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,IS);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -579,7 +605,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == or_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
         zbytearr_push(&ctx->bytecode,NOPOPJMPIF);
         sizet_vector_push(&ctx->or_jumps,ctx->bytes_done);
         int32_t I = ctx->bytecode.size;
@@ -589,7 +616,7 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
         zbytearr_push(&ctx->bytecode,0);
         ctx->bytes_done+=5;
         size_t before = ctx->bytes_done;
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        expr_bytecode(ctx, n-> rhs);
         size_t after = ctx->bytes_done;
         foo = after - before;
         memcpy(ctx->bytecode.arr + I,&foo,sizeof(int32_t));
@@ -597,8 +624,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == lt_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,SMALLERTHAN);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -606,8 +634,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == gt_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,GREATERTHAN);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -615,8 +644,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == equal_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,EQ);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -624,8 +654,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == noteq_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,NOTEQ);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -633,8 +664,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == gte_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,GROREQ);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -642,8 +674,9 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == lte_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        AS_NODE_PTR(BinOpNode, n, ast);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         zbytearr_push(&ctx->bytecode,SMOREQ);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -651,7 +684,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == neg_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
+        AS_NODE_PTR(UnaryOpNode, n, ast);
+        expr_bytecode(ctx, n ->val);
         zbytearr_push(&ctx->bytecode,NEG);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -659,7 +693,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == complement_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
+        AS_NODE_PTR(UnaryOpNode, n, ast);
+        expr_bytecode(ctx, n -> val);
         zbytearr_push(&ctx->bytecode,COMPLEMENT);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -667,7 +702,8 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == not_node)
     {
-        expr_bytecode(ctx,ast->childs.arr[0]);
+        AS_NODE_PTR(UnaryOpNode, n, ast);
+        expr_bytecode(ctx, n -> val);
         zbytearr_push(&ctx->bytecode,NOT);
         add_lntable_entry(ctx,ctx->bytes_done);
         ctx->bytes_done += 1;
@@ -675,18 +711,20 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     }
     if (ast->type == index_node)
     {
+        AS_NODE_PTR(BinOpNode, n, ast);
         int32_t idx1;
         int32_t idx2;
 
-        if(ast->childs.arr[0]->type == id_node && ast->childs.arr[1]->type == id_node)
+        if(n->lhs->type == id_node && n->rhs->type == id_node)
         {
             bool self1 = false;
             bool self2 = false;
             bool is_global1;
             bool is_global2;
-            
-            int i = resolve_name(ctx,ast->childs.arr[0]->val,&is_global1,true,&self1);
-            int j = resolve_name(ctx,ast->childs.arr[1]->val,&is_global2,true,&self2);
+            AS_NODE_PTR(IdNode, a, n -> lhs);
+            AS_NODE_PTR(IdNode, b, n -> rhs);
+            int i = resolve_name(ctx,a->val,&is_global1,true,&self1);
+            int j = resolve_name(ctx,b->val,&is_global2,true,&self2);
             if(!self1 && !self2)
             {
                 zbytearr_push(&ctx->bytecode,INDEX_FAST);
@@ -699,15 +737,18 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
             }
             
         }
-        expr_bytecode(ctx,ast->childs.arr[0]);
-        expr_bytecode(ctx,ast->childs.arr[1]);
+        expr_bytecode(ctx, n -> lhs);
+        expr_bytecode(ctx, n -> rhs);
         add_lntable_entry(ctx,ctx->bytes_done);
         instruction(ctx,INDEX);
         return;
     }
     if (ast->type == call_node)
     {
-        const char* name = ast->childs.arr[1]->val;
+        AS_NODE_PTR(CallNode, n, ast);
+        const char* name = "";
+        if(n->fn->type == id_node)
+            name = ((IdNode*)n -> fn)->val;
         bool udf = false;
         if (!function_exists(name))//check if it is builtin function
             udf = true;
@@ -717,25 +758,35 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
             bool isSelf = false;
             int foo = resolve_name(ctx,name,&isGlobal,true,&isSelf);
             int idx;
+            // IMPORTANT: Enable this optimization later
             if(isGlobal && (idx = find_compiled_function(&ctx->compiled_functions,name))!=-1) // Make direct call
             {
-                Node* fn = ((compiled_fn*)ctx->compiled_functions.arr[idx])->fn_node;
+                FuncNode* fn = ((compiled_fn*)ctx->compiled_functions.arr[idx])->fn_node;
                 int32_t stack_idx = ((compiled_fn*)ctx->compiled_functions.arr[idx])->offset;
-                int32_t N = ast->childs.arr[2]->childs.size; //arguments given
-                int32_t args_required = fn->childs.arr[2]->childs.size;
+                int32_t N = 0; //args gived
+                Node* p =n->args;
+                while(p) { p = p->next; N++;}
+                FuncArgNode* tmp = fn->args;
+                int32_t args_required = 0;
+                while(tmp) { tmp = (FuncArgNode*)tmp->base.next; args_required++;}
                 int32_t opt_args = 0;
                 int32_t def_params = 0;
                 int32_t def_begin = -1;
-                for(size_t i=0;i<fn->childs.arr[2]->childs.size;i++)
+                FuncArgNode* arg = fn ->args;
+
+                int32_t i = 0;
+                while(arg)
                 {
-                    Node* arg = fn->childs.arr[2]->childs.arr[i];
-                    if(arg->childs.size!=0)
+                    if(! (arg->default_value) )
                     {
                         def_params++;
                         if(def_begin==-1)
                             def_begin = i;
                     }
+                    arg = (FuncArgNode*)arg->base.next;
+                    i++;
                 }
+
                 if ( (size_t)N + def_params < args_required || (size_t)N > args_required)
                 {
                     char error_buffer[100];
@@ -743,16 +794,18 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
                     compileError(ctx,"ArgumentError", error_buffer);
                 }
                 //load all args
-                for(size_t i=0;i<ast->childs.arr[2]->childs.size;i++)
+                p = n ->args;
+                while(p)
                 {
-                    Node* arg = ast->childs.arr[2]->childs.arr[i];
-                    expr_bytecode(ctx,arg);
+                    expr_bytecode(ctx, p);
+                    p = p->next;
                 }
+
                 //load optional args
                 for (size_t i = def_params - (args_required - N); i < def_params; i++)
                 {
-                    Node* arg = fn->childs.arr[2]->childs.arr[def_begin+i]->childs.arr[0];
-                    expr_bytecode(ctx,arg);
+//                    Node* arg = fn->childs.arr[2]->childs.arr[def_begin+i]->childs.arr[0];
+  //                  expr_bytecode(ctx,arg);
                 }
                 zbytearr_push(&ctx->bytecode,CALL_DIRECT);
                 i32_operand(ctx, stack_idx);
@@ -765,9 +818,13 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
                 i32_operand(ctx,0);//load self to pass as first argument
                 ctx->bytes_done++;
             }
-            for (size_t k = 0; k < ast->childs.arr[2]->childs.size; k += 1)
+            Node* p = n->args;
+            uint8_t total_args = 0;
+            while(p)
             {
-                expr_bytecode(ctx,ast->childs.arr[2]->childs.arr[k]);
+                expr_bytecode(ctx, p);
+                p = p->next;
+                total_args++;
             }
             if(isSelf)
             {
@@ -778,7 +835,7 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
                 ctx->bytes_done++;
                 add_lntable_entry(ctx,ctx->bytes_done);
                 zbytearr_push(&ctx->bytecode,CALLUDF);
-                zbytearr_push(&ctx->bytecode,ast->childs.arr[2]->childs.size+1);
+                zbytearr_push(&ctx->bytecode, total_args);
                 ctx->bytes_done+=2;
                 return;
             }
@@ -790,15 +847,19 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
             ctx->bytes_done++;
             add_lntable_entry(ctx,ctx->bytes_done);
             zbytearr_push(&ctx->bytecode,CALLUDF);
-            zbytearr_push(&ctx->bytecode,ast->childs.arr[2]->childs.size);
+            zbytearr_push(&ctx->bytecode, total_args);
             ctx->bytes_done+=2;
             return;
         }
         else
         {
-            for (size_t k = 0; k < ast->childs.arr[2]->childs.size; k += 1)
+            Node* p = n->args;
+            int32_t total_args = 0;
+            while(p)
             {
-                expr_bytecode(ctx,ast->childs.arr[2]->childs.arr[k]);
+                expr_bytecode(ctx, p);
+                p = p->next;
+                total_args++;
             }
             add_lntable_entry(ctx,ctx->bytes_done);
             zbytearr_push(&ctx->bytecode,CALLFORVAL);
@@ -823,7 +884,7 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
             else
                 foo = index;
             i32_operand(ctx,foo);
-            zbytearr_push(&ctx->bytecode,(char)ast->childs.arr[2]->childs.size);
+            zbytearr_push(&ctx->bytecode,total_args);
             ctx->bytes_done += 2;
             return;
         }
@@ -833,7 +894,7 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
         if(ctx->in_constructor)
             compileError(ctx,"SyntaxError","Error class constructor can not be generators!");
         
-        expr_bytecode(ctx,ast->childs.arr[1]);         
+        //expr_bytecode(ctx,ast->childs.arr[1]);         
         add_lntable_entry(ctx,ctx->bytes_done);
         zbytearr_push(&ctx->bytecode,YIELD_AND_EXPECTVAL);
         ctx->bytes_done += 1;
@@ -843,48 +904,48 @@ void expr_bytecode(compiler_ctx* ctx,Node* ast)
     return;//to prevent compiler warning
 }
 static char error_buffer[100];
-void scan_class(compiler_ctx* ctx,Node* ast)
+void scan_class(compiler_ctx* ctx, ClassNode* c)
 {
     ctx->curr_class_members.size = 0;
-    while(ast->type != eop_node)
+    BlockNode* b = c->body;
+    Node* stmt = b->stmt_list; 
+    while(stmt)
     {
-        if(ast->type == declare_node)
+        if(stmt->type == var_node)
         {
-            const char* n = ast->val;
-            if(n[0]=='@')
-                n++;
-            if(str_vector_search(&ctx->curr_class_members,n)!=-1 || str_vector_search(&ctx->curr_class_members,(ast->val))!=-1)
+            AS_NODE_PTR(VarNode, n, stmt);
+            if(str_vector_search(&ctx->curr_class_members,n->name)!=-1 || str_vector_search(&ctx->curr_class_members,(n->name))!=-1)
             {
-                ctx->line_num = atoi(ast->childs.arr[0]->val);
+                ctx->line_num = n -> line;
+                snprintf(error_buffer,100,"Error redeclaration of %s",n->name);
+                compileError(ctx,"NameError",error_buffer);
+            }
+            str_vector_push(&ctx->curr_class_members,n->name);
+        }
+        else if(stmt->type == func_node)
+        {
+            AS_NODE_PTR(FuncNode, f, stmt);
+            const char* n = f->name;
+            if(str_vector_search(&ctx->curr_class_members,n)!=-1 || str_vector_search(&ctx->curr_class_members,n)!=-1)
+            {
+                ctx->line_num = f->line;
                 snprintf(error_buffer,100,"Error redeclaration of %s",n);
                 compileError(ctx,"NameError",error_buffer);
             }
-            str_vector_push(&ctx->curr_class_members,ast->val);
+            str_vector_push(&ctx->curr_class_members,n);
         }
-        else if(ast->type == func_node)
+        else if(stmt->type == coro_node) //generator function or coroutine
         {
-            const char* n = ast->childs.arr[1]->val;
-            if(n[0]=='@')
-                n++;
-            if(str_vector_search(&ctx->curr_class_members,n)!=-1 || str_vector_search(&ctx->curr_class_members,ast->val)!=-1)
-            {
-                ctx->line_num = atoi(ast->childs.arr[0]->val);
-                snprintf(error_buffer,100,"Error redeclaration of %s",n);
-                compileError(ctx,"NameError",error_buffer);
-            }
-            str_vector_push(&ctx->curr_class_members,ast->childs.arr[1]->val);
-        }
-        else if(ast->type == coro_node) //generator function or coroutine
-        {
-            ctx->line_num = atoi(ast->childs.arr[0]->val);
+            //ctx->line_num = atoi(ast->childs.arr[0]->val);
             compileError(ctx,"NameError","Error coroutine inside class not allowed.");
         } 
-        else if(ast->type==class_node)
+        else if(stmt->type==class_node)
         {
-            ctx->line_num = atoi(ast->childs.arr[0]->val);
+            AS_NODE_PTR(ClassNode, n, stmt);
+            ctx->line_num = n->line;
             compileError(ctx,"SyntaxError","Error nested classes not supported");     
         }
-        ast = ast->childs.arr[ast->childs.size-1];
+        stmt = stmt->next;
     }
 }
 
@@ -893,14 +954,16 @@ size_t compile(compiler_ctx* ctx,Node* ast)
     size_t bytes_done_before = ctx->bytes_done; 
     bool isGen = false;
     bool dfor = false;
-    while (ast->type != eop_node)
+    Node* stmt = ((BlockNode*)ast)->stmt_list;
+    while (stmt)
     {
-        if(ast->childs.size >= 1 && ast->childs.arr[0]->type == line_node)
-                ctx->line_num = str_to_int32(ast->childs.arr[0]->val);
-        if (ast->type == declare_node)
+        //if(ast->childs.size >= 1 && ast->childs.arr[0]->type == line_node)
+        //        ctx->line_num = str_to_int32(ast->childs.arr[0]->val);
+        if (ast->type == var_node)
         {
-            expr_bytecode(ctx,ast->childs.arr[1]);
-            const char* name = ast->val;
+            AS_NODE_PTR(VarNode, v, stmt);
+            expr_bytecode(ctx, v->value);
+            const char* name = v->name;
             size_t tmp;
             if (ctx->locals.size == 0)
             {
@@ -911,7 +974,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 }
                 foo = ctx->STACK_SIZE;
                 if(!ctx->inclass)
-                    symtable_emplace(&ctx->globals,ast->val,foo);
+                    symtable_emplace(&ctx->globals, name, foo);
                 ctx->STACK_SIZE+=1;
             }
             else

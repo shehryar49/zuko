@@ -10,7 +10,6 @@
 #include <stdbool.h>
 #include "dyn-str.h"
 #include "inttypes.h"
-#include "conversion.h"
 
 const char* keywords[] = {
     "var",
@@ -146,8 +145,8 @@ token resolve_macro(lexer* ctx,const char* name,size_t length)
     //    return make_token(STRING_TOKEN,strdup(ZUKO_VER_STR),lineno);
     //else if(matches(name,"filename",length))
     //   return make_token(STRING_TOKEN,strdup(ctx->filename),lineno);
-    else if(matches(name,"lineno",length))
-        return make_token(STRING_TOKEN,int64_to_str(ctx->line_num),lineno);
+    //else if(matches(name,"lineno",length))
+    //    return make_token(STRING_TOKEN,int64_to_str_on_arena(ctx, ctx->line_num),lineno);
     else
         return make_error_token(ctx->line_num,"Unknown macro"); //to indicate macro not found
 }

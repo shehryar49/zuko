@@ -44,7 +44,7 @@ extern "C"{
 
 typedef struct compiled_fn
 {
-    Node* fn_node;
+    FuncNode* fn_node;
     size_t offset;
 }compiled_fn;
 

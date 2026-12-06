@@ -281,7 +281,7 @@ typedef struct ConditionsNode {
     Node base;    
 }ConditionsNode;
 
-typedef struct CallNode { // yeah yeah the name sounds a bit vulgar
+typedef struct CallNode { 
     Node base;
     Node* fn;
     Node* args; //linked list of arguments
