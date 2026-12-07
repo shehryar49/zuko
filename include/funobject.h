@@ -1,6 +1,6 @@
 #ifndef ZUKO_FUNOBJ_H_
 #define ZUKO_FUNOBJ_H_
-//#include "zapi.h"
+// #include "zapi.h"
 #include "klass.h"
 #include "zlist.h"
 
@@ -16,6 +16,6 @@ typedef struct zfun
     size_t args;
     /* list of default/optional parameters */
     zlist opt;
-}zfun;
+} zfun;
 
 #endif

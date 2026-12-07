@@ -1,0 +1,6 @@
+BasedOnStyle: Google
+BreakBeforeBraces: Allman
+IndentWidth: 4
+ReflowComments: Never
+AlignTrailingComments:
+  Kind: Leave

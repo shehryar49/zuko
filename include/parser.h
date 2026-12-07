@@ -2,19 +2,20 @@
 #define ZUKO_PARSER_H
 #include <stdio.h>
 #include <stdlib.h>
-#include "lexer.h"
-#include "ast.h"
-#include "zuko-src.h"
+
 #include "arena.h"
+#include "ast.h"
+#include "lexer.h"
+#include "zuko-src.h"
 
 typedef struct parser
 {
     arena arena;
-    lexer lexer; // an instance of lexer
+    lexer lexer;  // an instance of lexer
     size_t col_offset;
-    const char* filename; // the file currently being parsed
-    char buffer[256]; //for generating error messages and stuff
-    zuko_src* src; // the source that needs to parsed
+    const char* filename;  // the file currently being parsed
+    char buffer[256];      // for generating error messages and stuff
+    zuko_src* src;         // the source that needs to parsed
     const char* prepend_error_message;
     const char* namespace_name;
     const char* curr_sym;
@@ -23,7 +24,7 @@ typedef struct parser
     char error_message[1024];
     char error_line[1024];
     bool had_error;
-}parser;
+} parser;
 
 parser* parser_init(zuko_src* src);
 void parser_prettyprint_error(parser*);
@@ -62,6 +63,5 @@ Node* G(parser* ctx);
 Node* H(parser* ctx);
 Node* comma_separated_expr(parser*);
 Node* dictionary(parser*);
-
 
 #endif

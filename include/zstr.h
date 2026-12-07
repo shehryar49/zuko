@@ -3,16 +3,17 @@
 #include <string.h>
 
 #ifdef __cpluscplus
-extern "C"{
+extern "C"
+{
 #endif
 
-// Immutable zuko string implementation
-typedef struct zstr
-{
-  char* val; //actually const char*
-  //but we need to write some value into it after malloc()  so ...
-  size_t len; //for quick len check
-}zstr;
+    // Immutable zuko string implementation
+    typedef struct zstr
+    {
+        char* val;  // actually const char*
+        // but we need to write some value into it after malloc()  so ...
+        size_t len;  // for quick len check
+    } zstr;
 
 #ifdef __cpluscplus
 }

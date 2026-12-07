@@ -1,6 +1,6 @@
 /*MIT License
 
-Copyright (c) 2022 Shahryar Ahmad 
+Copyright (c) 2022 Shahryar Ahmad
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -23,44 +23,43 @@ SOFTWARE.*/
 #define ZUKO_OVERFLOW_H_
 
 #ifdef __cplusplus
-extern "C"{
+extern "C"
+{
 #endif
 
-#include <limits.h>
 #include <float.h>
-#include <stdint.h>
-#include <stdbool.h>
+#include <limits.h>
 #include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
 
-/*
-Addition
-*/
+    /*
+    Addition
+    */
 
-
-bool addition_overflows_i32(int32_t a,int32_t x);
-bool addition_overflows_i64(int64_t a,int64_t x);
-bool addition_overflows_double(double a,double x);
-/*
-Subtraction
-*/
-bool subtraction_overflows_i32(int32_t a,int32_t x);
-bool subtraction_overflows_i64(int64_t a,int64_t x);
-bool subtraction_overflows_double(double a,double x);
-/*
-Multiplication
-*/
-bool multiplication_overflows_i32(int32_t a,int32_t b);
-bool multiplication_overflows_i64(int64_t a,int64_t b);
-bool multiplication_overflows_double(double a,double b);
-/*
-Division
-*/
-bool division_overflows_i32(int32_t op1, int32_t op2);
-bool division_overflows_i64(int64_t op1,int64_t op2);
+    bool addition_overflows_i32(int32_t a, int32_t x);
+    bool addition_overflows_i64(int64_t a, int64_t x);
+    bool addition_overflows_double(double a, double x);
+    /*
+    Subtraction
+    */
+    bool subtraction_overflows_i32(int32_t a, int32_t x);
+    bool subtraction_overflows_i64(int64_t a, int64_t x);
+    bool subtraction_overflows_double(double a, double x);
+    /*
+    Multiplication
+    */
+    bool multiplication_overflows_i32(int32_t a, int32_t b);
+    bool multiplication_overflows_i64(int64_t a, int64_t b);
+    bool multiplication_overflows_double(double a, double b);
+    /*
+    Division
+    */
+    bool division_overflows_i32(int32_t op1, int32_t op2);
+    bool division_overflows_i64(int64_t op1, int64_t op2);
 
 #ifdef __cplusplus
 }
 #endif
-
 
 #endif

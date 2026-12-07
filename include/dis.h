@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
-extern "C"{
+extern "C"
+{
 #endif
     void dis(uint8_t* bytecode);
 #ifdef __cplusplus

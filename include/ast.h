@@ -1,188 +1,199 @@
 #ifndef ZUKO_AST_H_
 #define ZUKO_AST_H_
 
-
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
-#include <stdbool.h>
+
 #include "arena.h"
 
 typedef enum NodeType
 {
-  var_node,
-  import_node,
-  importas_node,
-  assign_node,
-  memb_node,
-  while_node,
-  dowhile_node,
-  for_node,
-  dfor_node,//down to for loop
-  foreach_node,
-  namespace_node,
-  if_node,
-  throw_node,
-  trycatch_node,
-  func_node,
-  coro_node,
-  class_node,
-  extclass_node,
-  return_node,//RETURN name collides with some name in libreadline
-  yield_node,
-  break_node,
-  continue_node,
-  call_node,
-  line_node,
-  gc_node,
-  file_node,
-  end_node,
-  binop_node,
-  unaryop_node,
-  add_node,
-  sub_node,
-  mul_node,
-  div_node,
-  mod_node,
-  xor_node,
-  lshift_node,
-  rshift_node,
-  bitwiseand_node,
-  bitwiseor_node,
-  and_node,
-  or_node,
-  is_node,
-  lt_node,
-  gt_node,
-  lte_node,
-  gte_node,
-  equal_node,
-  noteq_node,
-  neg_node,
-  complement_node,
-  not_node,
-  index_node,
-  dict_node,
-  list_node,
-  num_node,
-  float_node,
-  nil_node,
-  str_node,
-  bool_node,
-  byte_node,
-  id_node,
-  program_node,
-  block_node,
-  assign_add_node,
-  assign_sub_node,
-  assign_div_node,
-  assign_mul_node,
-  func_arg_node,
-  no_op_node
-}NodeType;
+    var_node,
+    import_node,
+    importas_node,
+    assign_node,
+    memb_node,
+    while_node,
+    dowhile_node,
+    for_node,
+    dfor_node,  // down to for loop
+    foreach_node,
+    namespace_node,
+    if_node,
+    throw_node,
+    trycatch_node,
+    func_node,
+    coro_node,
+    class_node,
+    extclass_node,
+    return_node,  // RETURN name collides with some name in libreadline
+    yield_node,
+    break_node,
+    continue_node,
+    call_node,
+    line_node,
+    gc_node,
+    file_node,
+    end_node,
+    binop_node,
+    unaryop_node,
+    add_node,
+    sub_node,
+    mul_node,
+    div_node,
+    mod_node,
+    xor_node,
+    lshift_node,
+    rshift_node,
+    bitwiseand_node,
+    bitwiseor_node,
+    and_node,
+    or_node,
+    is_node,
+    lt_node,
+    gt_node,
+    lte_node,
+    gte_node,
+    equal_node,
+    noteq_node,
+    neg_node,
+    complement_node,
+    not_node,
+    index_node,
+    dict_node,
+    list_node,
+    num_node,
+    float_node,
+    nil_node,
+    str_node,
+    bool_node,
+    byte_node,
+    id_node,
+    program_node,
+    block_node,
+    assign_add_node,
+    assign_sub_node,
+    assign_div_node,
+    assign_mul_node,
+    func_arg_node,
+    no_op_node
+} NodeType;
 // No oop nonsense
 
 typedef struct Node
 {
-  NodeType type;
-  struct Node* next;
-}Node;
+    NodeType type;
+    struct Node* next;
+} Node;
 
-typedef struct BlockNode {
+typedef struct BlockNode
+{
     Node base;
     struct Node* stmt_list;
     struct Node* stmt_list_tail;
-}BlockNode;
+} BlockNode;
 
-typedef struct VarNode {
+typedef struct VarNode
+{
     Node base;
     char* name;
     Node* value;
     size_t line;
-}VarNode;
+} VarNode;
 
-typedef struct ListNode {
+typedef struct ListNode
+{
     Node base;
     struct Node* elems;
     size_t elems_list_size;
-}ListNode;
+} ListNode;
 
-typedef struct BinOpNode {
+typedef struct BinOpNode
+{
     Node base;
     Node* lhs;
     Node* rhs;
-}BinOpNode;
+} BinOpNode;
 
-typedef struct UnaryOpNode {
+typedef struct UnaryOpNode
+{
     Node base;
     Node* val;
-}UnaryOpNode;
+} UnaryOpNode;
 
-
-
-typedef struct NumNode {
+typedef struct NumNode
+{
     Node base;
     char* val;
 } NumNode;
 
-typedef struct FloatNode {
+typedef struct FloatNode
+{
     Node base;
     char* val;
 } FloatNode;
 
-typedef struct ByteNode {
+typedef struct ByteNode
+{
     Node base;
     char* val;
 } ByteNode;
 
-typedef struct StrNode {
+typedef struct StrNode
+{
     Node base;
     char* val;
 } StrNode;
 
-
-
-typedef struct IdNode {
+typedef struct IdNode
+{
     Node base;
     char* val;
 } IdNode;
 
-typedef struct DictNode {
+typedef struct DictNode
+{
     Node base;
     Node* keys;
     Node* values;
 } DictNode;
 
-typedef struct TryCatchNode {
+typedef struct TryCatchNode
+{
     Node base;
     BlockNode* tryblock;
     char* caught_var_name;
     BlockNode* catchblock;
 } TryCatchNode;
 
-
-typedef struct ThrowNode {
+typedef struct ThrowNode
+{
     Node base;
     Node* val;
     size_t line;
 } ThrowNode;
 
-typedef struct ReturnNode {
+typedef struct ReturnNode
+{
     Node base;
     Node* val;
     size_t line;
 } ReturnNode;
 
-typedef struct ImportNode {
+typedef struct ImportNode
+{
     Node base;
     char* name;
     size_t line;
 } ImportNode;
 
-typedef struct ForNode {
+typedef struct ForNode
+{
     Node base;
     bool dto_loop;
     bool decl_lcv;
-    char* lcv_name; //loop control variable name
+    char* lcv_name;  // loop control variable name
     Node* start;
     Node* end;
     Node* step;
@@ -190,94 +201,107 @@ typedef struct ForNode {
     BlockNode* body;
 } ForNode;
 
-typedef struct WhileNode {
+typedef struct WhileNode
+{
     Node base;
     Node* condition;
     BlockNode* body;
     size_t line;
-}WhileNode;
+} WhileNode;
 
-typedef struct AssignNode {
+typedef struct AssignNode
+{
     Node base;
     Node* lhs;
     Node* rhs;
     size_t line;
-}AssignNode;
+} AssignNode;
 
-typedef struct ContinueNode {
+typedef struct ContinueNode
+{
     Node base;
     size_t line;
-}ContinueNode;
+} ContinueNode;
 
-typedef struct BreakNode {
+typedef struct BreakNode
+{
     Node base;
     size_t line;
-}BreakNode;
+} BreakNode;
 
-
-typedef struct FileNode {
+typedef struct FileNode
+{
     Node base;
     const char* filename;
     BlockNode* block;
 } FileNode;
 
-typedef struct ForEachNode {
+typedef struct ForEachNode
+{
     Node base;
     char* lcv;
     Node* iterable;
     BlockNode* body;
 } ForEachNode;
 
-typedef struct NamespaceNode {
+typedef struct NamespaceNode
+{
     Node base;
     char* name;
     BlockNode* body;
     size_t line;
 } NamespaceNode;
 
-typedef struct BoolNode {
+typedef struct BoolNode
+{
     Node base;
     bool value;
 } BoolNode;
 
-typedef struct ClassNode {
+typedef struct ClassNode
+{
     Node base;
     char* name;
     BlockNode* body;
     size_t line;
 } ClassNode;
 
-typedef struct FuncArgNode {
+typedef struct FuncArgNode
+{
     Node base;
     char* name;
     Node* default_value;
-}FuncArgNode;
+} FuncArgNode;
 
-typedef struct FuncNode {
+typedef struct FuncNode
+{
     Node base;
     char* name;
     size_t line;
-    FuncArgNode* args; //singly linked list of args
+    FuncArgNode* args;  // singly linked list of args
     BlockNode* body;
-}FuncNode;
+} FuncNode;
 
-typedef struct IfNode {
+typedef struct IfNode
+{
     Node base;
-    Node* if_condition; //mandatory
-    BlockNode* if_block; //mandatory
-    Node* elif_conditions; //slist (optional)
-    Node* elif_blocks; // slist (optional)
-    BlockNode* elseblock; // optional
+    Node* if_condition;     // mandatory
+    BlockNode* if_block;    // mandatory
+    Node* elif_conditions;  // slist (optional)
+    Node* elif_blocks;      // slist (optional)
+    BlockNode* elseblock;   // optional
 } IfNode;
 
-typedef struct ConditionsNode {
-    Node base;    
-}ConditionsNode;
+typedef struct ConditionsNode
+{
+    Node base;
+} ConditionsNode;
 
-typedef struct CallNode { 
+typedef struct CallNode
+{
     Node base;
     Node* fn;
-    Node* args; //linked list of arguments
+    Node* args;  // linked list of arguments
 } CallNode;
 
 BlockNode* create_block_node(arena* a);
@@ -288,21 +312,28 @@ AssignNode* create_add_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
 AssignNode* create_sub_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
 AssignNode* create_mul_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
 AssignNode* create_div_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
-TryCatchNode* create_trycatch_node(arena*, char* vname, BlockNode* tryblock, BlockNode* catchblock, size_t line);
+TryCatchNode* create_trycatch_node(arena*, char* vname, BlockNode* tryblock,
+                                   BlockNode* catchblock, size_t line);
 ReturnNode* create_return_node(arena*, Node* value, size_t line);
 ThrowNode* create_throw_node(arena*, Node* value, size_t line);
 ImportNode* create_import_node(arena*, char* name, size_t line);
 Node* create_continue_node(arena*, size_t line);
 Node* create_break_node(arena*, size_t line);
-ForNode* create_for_node(arena*, char* vname, bool decl_lcv, Node* start, Node* end, Node* step, BlockNode* body, size_t line);
-ForEachNode* create_foreach_node(arena*, char* vname, Node* iterable, BlockNode* body, size_t line);
+ForNode* create_for_node(arena*, char* vname, bool decl_lcv, Node* start,
+                         Node* end, Node* step, BlockNode* body, size_t line);
+ForEachNode* create_foreach_node(arena*, char* vname, Node* iterable,
+                                 BlockNode* body, size_t line);
 FileNode* create_file_node(arena*, const char* filename, BlockNode* block);
-NamespaceNode* create_namespace_node(arena*, char* name, BlockNode* block, size_t line);
+NamespaceNode* create_namespace_node(arena*, char* name, BlockNode* block,
+                                     size_t line);
 ClassNode* create_class_node(arena*, char* name, BlockNode* block, size_t line);
-WhileNode* create_dowhile_node(arena*, Node* condition, BlockNode* block, size_t line);
-WhileNode* create_while_node(arena*, Node* condition, BlockNode* block, size_t line);
+WhileNode* create_dowhile_node(arena*, Node* condition, BlockNode* block,
+                               size_t line);
+WhileNode* create_while_node(arena*, Node* condition, BlockNode* block,
+                             size_t line);
 FuncArgNode* create_func_arg_node(arena*, char* name, Node* value);
-FuncNode* create_func_node(arena*, char* name, FuncArgNode* args, BlockNode* body, size_t line);
+FuncNode* create_func_node(arena*, char* name, FuncArgNode* args,
+                           BlockNode* body, size_t line);
 IfNode* create_if_node(arena*);
 Node* create_no_op_node(arena*);
 // Expressions
@@ -318,7 +349,6 @@ Node* create_dict_node(arena*, Node* keys, Node* values);
 Node* create_list_node(arena*, Node* values);
 Node* create_nil_node(arena*);
 CallNode* create_call_node(arena*, Node* fn, Node* args, size_t line_num);
-
 
 // AST printers
 void print_not_implemented(Node*, int);
@@ -339,6 +369,6 @@ void print_namespace_node(Node*, int);
 // Helpers
 void block_add_stmt(BlockNode*, Node*);
 void add_slist_elem(Node**, void*);
-void print_ast(Node*,int);
+void print_ast(Node*, int);
 
 #endif

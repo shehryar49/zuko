@@ -1,6 +1,6 @@
 /*MIT License
 
-Copyright (c) 2022 Shahryar Ahmad 
+Copyright (c) 2022 Shahryar Ahmad
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -22,50 +22,50 @@ SOFTWARE.*/
 #ifndef LEXER_H_
 #define LEXER_H_
 
-
-#include "token.h"
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
+
 #include "arena.h"
+#include "token.h"
 
 #ifdef __cplusplus
-extern "C"{
+extern "C"
+{
 #endif
 
-char* int64_to_string(int64_t x);
+    char* int64_to_string(int64_t x);
 
-typedef struct lexer
-{
-    arena* arena;
-    const char* input;
-    size_t len;
-    size_t line_num;  
-    size_t k;
-    size_t col_offset;
-    size_t peeked_idx;
-    size_t peeked_line_num;
-    char buffer[200];
-    token peeked;
-    bool reuse_peeked;
-}lexer;
+    typedef struct lexer
+    {
+        arena* arena;
+        const char* input;
+        size_t len;
+        size_t line_num;
+        size_t k;
+        size_t col_offset;
+        size_t peeked_idx;
+        size_t peeked_line_num;
+        char buffer[200];
+        token peeked;
+        bool reuse_peeked;
+    } lexer;
 
-bool iskeyword(const char* s, size_t len, token* result);
+    bool iskeyword(const char* s, size_t len, token* result);
 
-token resolve_macro(lexer* ctx,const char* name,size_t length);
-token STRING(lexer* ctx);
-token MACRO(lexer* ctx);
-token COMMENT(lexer* ctx);
-token NUMERIC(lexer* ctx);
-token IDENTIFIER(lexer* ctx);
-token lexer_get_token(lexer* ctx);
-token lexer_peek_token(lexer* ctx);
-void lexer_move_past_peeked(lexer* ctx);
-void lexer_set_source(lexer* ctx,  const char* src);
-void lexer_cleanup(lexer* ctx);
-
+    token resolve_macro(lexer* ctx, const char* name, size_t length);
+    token STRING(lexer* ctx);
+    token MACRO(lexer* ctx);
+    token COMMENT(lexer* ctx);
+    token NUMERIC(lexer* ctx);
+    token IDENTIFIER(lexer* ctx);
+    token lexer_get_token(lexer* ctx);
+    token lexer_peek_token(lexer* ctx);
+    void lexer_move_past_peeked(lexer* ctx);
+    void lexer_set_source(lexer* ctx, const char* src);
+    void lexer_cleanup(lexer* ctx);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // LEXER_H_
+#endif  // LEXER_H_

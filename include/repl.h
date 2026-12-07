@@ -2,20 +2,21 @@
 #define ZUKO_REPL_H_
 
 #ifdef __cplusplus
-extern "C"{
+extern "C"
+{
 #endif
 
-#include <stdio.h>
 #include <stdbool.h>
+#include <stdio.h>
 
 #ifndef _WIN32
-    #include <readline/readline.h>
-    #include <readline/history.h>
+#include <readline/history.h>
+#include <readline/readline.h>
 #endif
 
-extern bool REPL_MODE;
-void repl_init();
-void repl();
+    extern bool REPL_MODE;
+    void repl_init();
+    void repl();
 
 #ifdef __cplusplus
 }

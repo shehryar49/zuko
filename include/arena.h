@@ -1,21 +1,23 @@
 #ifndef ZUKO_ARENA_H_
 #define ZUKO_ARENA_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdbool.h>
 
-typedef struct arena_chunk {
+typedef struct arena_chunk
+{
     void* memory;
     struct arena_chunk* next;
     size_t size;
     size_t used;
-     
-}arena_chunk;
 
-typedef struct arena {
+} arena_chunk;
+
+typedef struct arena
+{
     arena_chunk* chunks;
-}arena;
+} arena;
 
 bool arena_init(arena* a, size_t size);
 void* arena_alloc(arena* a, size_t size);
