@@ -949,19 +949,20 @@ void scan_class(compiler_ctx* ctx, ClassNode* c)
     }
 }
 
-size_t compile(compiler_ctx* ctx,Node* ast)
+size_t compile(compiler_ctx* ctx,BlockNode* block)
 {
     size_t bytes_done_before = ctx->bytes_done; 
     bool isGen = false;
     bool dfor = false;
-    Node* stmt = ((BlockNode*)ast)->stmt_list;
+    Node* stmt = block->stmt_list;
     while (stmt)
     {
         //if(ast->childs.size >= 1 && ast->childs.arr[0]->type == line_node)
         //        ctx->line_num = str_to_int32(ast->childs.arr[0]->val);
-        if (ast->type == var_node)
+        if (stmt->type == var_node)
         {
             AS_NODE_PTR(VarNode, v, stmt);
+            ctx->line_num = v->line;
             expr_bytecode(ctx, v->value);
             const char* name = v->name;
             size_t tmp;
@@ -993,10 +994,12 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             }
 
         }
-        else if (ast->type == import_node || ast->type==importas_node)
+        else if (stmt->type == import_node || stmt->type==importas_node)
         {
-            const char* name = ast->childs.arr[1]->val;
-            const char* vname = (ast->type == importas_node) ? ast->childs.arr[2]->val : name;
+            AS_NODE_PTR(ImportNode, i, stmt);
+            ctx->line_num = i->line;
+            const char* name = i->name;
+            const char* vname = name; 
             bool f;
             if(resolve_name(ctx,vname,&f,false,NULL)!=-1)
             {
@@ -1018,8 +1021,11 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             }
             ctx->STACK_SIZE+=1;
         }
-        else if (ast->type == assign_node)
+        else if (stmt->type == assign_node)
         {
+            AS_NODE_PTR(AssignNode, a, stmt);
+            /*ctx->line_num = a->line;
+
             const char* name = ast->childs.arr[1]->val;
             bool doit = true;
             if (ast->childs.arr[1]->type == id_node)
@@ -1107,23 +1113,26 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 i32_operand(ctx,foo);
                 ctx->bytes_done++;
 
-            }
+            }*/
         }
-        else if (ast->type == memb_node)
+        else if (stmt->type == memb_node)
         {
-            Node* bitch = new_node(memb_node,".");
+            
+            /*Node* bitch = new_node(memb_node,".");
             nodeptr_vector_push(&(bitch->childs),ast->childs.arr[1]);
             nodeptr_vector_push(&(bitch->childs),ast->childs.arr[2]);
             expr_bytecode(ctx,bitch);
             nodeptr_vector_destroy(&bitch->childs);
             free(bitch);
-            instruction(ctx,POP_STACK);
+            instruction(ctx,POP_STACK);*/
         }
-        else if (ast->type == while_node || ast->type == dowhile_node)
+        else if (stmt->type == while_node || stmt->type == dowhile_node)
         {
+            AS_NODE_PTR(WhileNode, w, stmt);
+            ctx->line_num = w->line;
             size_t offset1_idx; 
             size_t offset2_idx;
-            if(ast->type == dowhile_node)
+            if(stmt->type == dowhile_node)
             {
                 //to skip the condition first time
                 zbytearr_push(&ctx->bytecode,GOTO);
@@ -1133,7 +1142,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             }
             
             size_t L = ctx->bytes_done;
-            expr_bytecode(ctx,ast->childs.arr[1]);
+            expr_bytecode(ctx, w->condition);
             zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
             offset2_idx = ctx->bytes_done + 1;
             i32_operand(ctx,0);
@@ -1151,7 +1160,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             //the locals of this loop begin
             ctx->localsBegin = ctx->locals.size - 1;
             size_t loop_body_begin = ctx->bytes_done;
-            size_t loop_body_size = compile(ctx,ast->childs.arr[2]);
+            size_t loop_body_size = compile(ctx, w->body);
             ctx->localsBegin = localsBeginCopy; //backtrack
             ctx->STACK_SIZE = before;
 
@@ -1190,11 +1199,13 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             ctx->continue_stmt_idx.size  = continue_stmt_idxSizeCopy;
             symtable_destroy(&m);
         }
-        else if((ast->type == for_node) || (dfor = (ast->type == dfor_node)))
+        else if((stmt->type == for_node) || (dfor = (stmt->type == dfor_node)))
         {
-            bool decl_variable = (ast->childs.arr[1]->type == decl_node);
+            AS_NODE_PTR(ForNode, f, stmt);
+            ctx->line_num = f->line;
+            bool decl_variable = f->decl_lcv; 
             size_t linenum_copy = ctx->line_num;
-            const char* loop_var_name = ast->childs.arr[2]->val;
+            const char* loop_var_name = f->lcv_name; 
             int32_t lcv_idx;
             int32_t end_idx;
             int32_t step_idx;
@@ -1203,9 +1214,8 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             // bytecode to initialize loop variable
             if(decl_variable)
             {
-                expr_bytecode(ctx,ast->childs.arr[3]);//will load initial value onto stack
-                lcv_idx = ctx->STACK_SIZE;
-                ctx->STACK_SIZE++; //this initial value becomes a local variable
+                expr_bytecode(ctx, f->start);//will load initial value onto stack
+                lcv_idx = ctx->STACK_SIZE++; //this initial value becomes a local variable
             } 
             else
             {
@@ -1215,7 +1225,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                     compileError(ctx,"SyntaxError","for loop control variable can't be from 'self'");
                 lcv_idx = tmp;
                 //assign initial value
-                expr_bytecode(ctx,ast->childs.arr[3]);
+                expr_bytecode(ctx, f->start);
                 if(lcv_is_global)
                     zbytearr_push(&ctx->bytecode,ASSIGN_GLOBAL);
                 else
@@ -1224,10 +1234,10 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 ctx->bytes_done++;
             }
             //load end value
-            expr_bytecode(ctx,ast->childs.arr[4]);
+            expr_bytecode(ctx, f->end);
             end_idx = ctx->STACK_SIZE++;
             //load step size
-            expr_bytecode(ctx,ast->childs.arr[5]); // step value
+            expr_bytecode(ctx, f->step); // step value
             step_idx = ctx->STACK_SIZE++;
             
             // bytecode to skip loop body if condition is not met
@@ -1269,7 +1279,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
 
             ctx->infor = true;
             size_t a = ctx->bytes_done;
-            compile(ctx,ast->childs.arr[6]);
+            compile(ctx, f->body);
             size_t b = ctx->bytes_done;
             ctx->infor = infor_copy;
             void* t;
@@ -1330,9 +1340,11 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             ctx->STACK_SIZE = stack_before;
             symtable_destroy(&m);
         }
-        else if (ast->type == foreach_node)
+        else if (stmt->type == foreach_node)
         {
-            const char* loop_var_name = ast->childs.arr[1]->val;
+            AS_NODE_PTR(ForEachNode, f, stmt);
+            //IMPORTANT ctx->line_num = f->line;
+            const char* loop_var_name = f->lcv;
             int32_t fnIdx = add_builtin_to_vm("len"); //builtin len()
             int32_t len_idx;
             int32_t lcv_idx;
@@ -1344,7 +1356,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             i32_operand(ctx,0);
             lcv_idx = ctx->STACK_SIZE++;
             //load the list and calculate length
-            expr_bytecode(ctx,ast->childs.arr[2]); //load the list
+            expr_bytecode(ctx, f->iterable); //load the list
             instruction(ctx,CALLFORVAL);
             i32_operand(ctx,fnIdx);
             zbytearr_push(&ctx->bytecode,1);
@@ -1353,7 +1365,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             len_idx = ctx->STACK_SIZE;
             ctx->STACK_SIZE++;
 
-            expr_bytecode(ctx,ast->childs.arr[2]); //load the list
+            expr_bytecode(ctx, f->iterable); //load the list
             list_idx = ctx->STACK_SIZE;
             ctx->STACK_SIZE++;
 
@@ -1392,7 +1404,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             ctx->localsBegin = ctx->locals.size - 1;
             bool a = ctx->infor;
             ctx->infor = false; // we are compiling foreach not for loop
-            compile(ctx,ast->childs.arr[3]);
+            compile(ctx, f->body);
             ctx->infor = a;
             ctx->localsBegin = localsBeginCopy;
             ctx->locals.size--;
@@ -1437,9 +1449,12 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             ctx->STACK_SIZE -= 3;
             symtable_destroy(&m);
         }
-        else if(ast->type == namespace_node)
+        else if(stmt->type == namespace_node)
         {
-            const char* name = ast->childs.arr[1]->val;
+            AS_NODE_PTR(NamespaceNode, n, stmt);
+            ctx->line_num = n->line;
+
+            const char* name = n->name;
             char* prefix;
             for(size_t i = 0;i <ctx->prefixes.size;i++)
             {
@@ -1458,13 +1473,13 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             free(old);
             free(prefix);
             str_vector_push(&ctx->prefixes,tmp);
-            compile(ctx,ast->childs.arr[2]);
+            compile(ctx, n->body);
             char* t;
             str_vector_pop(&ctx->prefixes,&t);
             free(t);
             //Hasta La Vista Baby
         }
-        else if (ast->type == if_node)
+        /*else if (ast->type == if_node)
         {
             int32_t offset1_idx;
             //print_ast(ast,0);
@@ -1511,7 +1526,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 
             }
             else
-            {*/
+            {*//*
                 expr_bytecode(ctx,ast->childs.arr[1]->childs.arr[0]); // load condition
                 zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
                 offset1_idx = ++ctx->bytes_done;
@@ -1587,13 +1602,15 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             pair_vector_push(&ctx->backpatches,offset1_idx,else_offset);
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             symtable_destroy(&m);
-        }
-        else if (ast->type == ifelifelse_node)
+        }*/
+        else if (stmt->type == if_node)
         {
+            AS_NODE_PTR(IfNode, i, stmt);
+            
             size_t offset1_idx;
             size_t offset2_idx;
             size_t after_else_offset;
-            expr_bytecode(ctx,ast->childs.arr[1]->childs.arr[0]); //load if condition
+            expr_bytecode(ctx, i->if_condition); //load if condition
             zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
             offset1_idx = ctx->bytes_done + 1;
             i32_operand(ctx,0);
@@ -1604,7 +1621,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             symtable_init(&m);
             ptr_vector_push(&ctx->locals,&m);
             int32_t before = ctx->STACK_SIZE;
-            compile(ctx,ast->childs.arr[2]); // compile if block
+            compile(ctx, i->if_block); // compile if block
             ctx->STACK_SIZE = before;
             int32_t iflocals = m.size;
             ctx->locals.size--;
@@ -1626,15 +1643,17 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             }
 
             pair_vector_push(&ctx->backpatches,offset1_idx,ctx->bytes_done);
-            int32_t elifBlockcounter = 3;//third node of ast
+            Node* elif_block = i->elif_blocks;
+            Node* elif_condition = i->elif_conditions;
             sizet_vector the_end;
             sizet_vector_init(&the_end);
-            for (size_t k = 1; k < ast->childs.arr[1]->childs.size; k += 1)
+            while (elif_block && elif_condition)
             {
+                AS_NODE_PTR(BlockNode, b, elif_block);
                 size_t goto1_offset_idx;
                 size_t goto2_offset_idx;
 
-                expr_bytecode(ctx,ast->childs.arr[1]->childs.arr[k]); // load elif condition
+                expr_bytecode(ctx, elif_condition); // load elif condition
                 zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
                 goto1_offset_idx = ctx->bytes_done + 1;
                 i32_operand(ctx,0);
@@ -1642,7 +1661,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 before = ctx->STACK_SIZE;
                 symtable_clear(&m);
                 ptr_vector_push(&ctx->locals,&m);
-                compile(ctx,ast->childs.arr[elifBlockcounter]); // compile elif block
+                compile(ctx, b); // compile elif block
                 ctx->STACK_SIZE = before;
                 int32_t eliflocals = m.size;
                 ctx->locals.size--;
@@ -1664,13 +1683,15 @@ size_t compile(compiler_ctx* ctx,Node* ast)
                 }
                 pair_vector_push(&ctx->backpatches,goto1_offset_idx,ctx->bytes_done);
                 sizet_vector_push(&the_end,goto2_offset_idx);
-                elifBlockcounter += 1;
+                elif_block = elif_block->next;
+                elif_condition = elif_condition->next;
             }
 
             symtable_clear(&m);
             ptr_vector_push(&ctx->locals,&m);
             before = ctx->STACK_SIZE;
-            compile(ctx,ast->childs.arr[ast->childs.size - 2]); // compile else block
+            
+            compile(ctx, (BlockNode*)i->elseblock); // compile else block
             ctx->STACK_SIZE = before;
             size_t elseLocals = m.size;
             ctx->locals.size--;
@@ -1685,94 +1706,11 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             symtable_destroy(&m);
             sizet_vector_destroy(&the_end);
-        }
-        else if (ast->type == ifelif_node)
+        } 
+        else if(stmt->type==trycatch_node)
         {
-            size_t offset1_idx;
-            size_t offset2_idx;
-            size_t after_else_offset;
-            expr_bytecode(ctx,ast->childs.arr[1]->childs.arr[0]); //load if condition
-            zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
-            offset1_idx = ctx->bytes_done + 1;
-            i32_operand(ctx,0);
-            ctx->bytes_done += 1;
+            AS_NODE_PTR(TryCatchNode, t, stmt);
             
-            symtable m;
-            symtable_init(&m);
-            ptr_vector_push(&ctx->locals,&m);
-            int32_t before = ctx->STACK_SIZE;
-            compile(ctx,ast->childs.arr[2]); // compile if block
-            ctx->STACK_SIZE = before;
-            int32_t iflocals = m.size;
-            ctx->locals.size--;
-            
-            if(iflocals != 0)
-            {
-                zbytearr_push(&ctx->bytecode,GOTONPSTACK);
-                i32_operand(ctx,iflocals);
-                offset2_idx = ctx->bytes_done + 1;
-                i32_operand(ctx,0);
-                ctx->bytes_done += 1;
-            }
-            else
-            {
-                zbytearr_push(&ctx->bytecode,GOTO);
-                offset2_idx = ctx->bytes_done+1;
-                i32_operand(ctx,0);
-                ctx->bytes_done++;
-            }
-
-            pair_vector_push(&ctx->backpatches,offset1_idx,ctx->bytes_done);
-            int32_t elifBlockcounter = 3;//third node of ast
-            sizet_vector the_end;
-            sizet_vector_init(&the_end);
-            for (size_t k = 1; k < ast->childs.arr[1]->childs.size; k += 1)
-            {
-                size_t goto1_offset_idx;
-                size_t goto2_offset_idx;
-
-                expr_bytecode(ctx,ast->childs.arr[1]->childs.arr[k]); // load elif condition
-                zbytearr_push(&ctx->bytecode,GOTOIFFALSE);
-                goto1_offset_idx = ctx->bytes_done + 1;
-                i32_operand(ctx,0);
-                ctx->bytes_done += 1;
-                before = ctx->STACK_SIZE;
-                symtable_clear(&m);
-                ptr_vector_push(&ctx->locals,&m);
-                compile(ctx,ast->childs.arr[elifBlockcounter]); // compile elif block
-                ctx->STACK_SIZE = before;
-                int32_t eliflocals = m.size;
-                ctx->locals.size--;
-                
-                if(eliflocals != 0)
-                {
-                    zbytearr_push(&ctx->bytecode,GOTONPSTACK);
-                    i32_operand(ctx,eliflocals);
-                    goto2_offset_idx = ctx->bytes_done + 1;
-                    i32_operand(ctx,0);
-                    ctx->bytes_done += 1;
-                }
-                else if(k != ast->childs.arr[1]->childs.size - 1) // not last elif
-                {
-                    zbytearr_push(&ctx->bytecode,GOTO);
-                    goto2_offset_idx = ctx->bytes_done+1;
-                    i32_operand(ctx, 0);
-                    ctx->bytes_done += 1;
-                }
-                pair_vector_push(&ctx->backpatches,goto1_offset_idx,ctx->bytes_done);
-                if(k != ast->childs.arr[1]->childs.size - 1) // not last elif
-                    sizet_vector_push(&the_end,goto2_offset_idx);
-                elifBlockcounter += 1;
-            }
-
-            for(size_t i=0;i<the_end.size;i++)
-                pair_vector_push(&ctx->backpatches,the_end.arr[i],ctx->bytes_done);
-            pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
-            symtable_destroy(&m);
-            sizet_vector_destroy(&the_end);
-        }
-        else if(ast->type==trycatch_node)
-        {
             size_t offset1_idx;
             size_t offset2_idx;
             zbytearr_push(&ctx->bytecode,ONERR_GOTO);
@@ -1784,7 +1722,7 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             symtable m;
             symtable_init(&m);
             ptr_vector_push(&ctx->locals,&m);
-            compile(ctx,ast->childs.arr[2]);
+            compile(ctx, t->tryblock);
             
             ctx->STACK_SIZE = before;
             int32_t trylocals = m.size;
@@ -1812,10 +1750,10 @@ size_t compile(compiler_ctx* ctx,Node* ast)
             
             before = ctx->STACK_SIZE;
             symtable_clear(&m);
-            symtable_emplace(&m,ast->childs.arr[1]->val,ctx->STACK_SIZE);
+            symtable_emplace(&m, t->caught_var_name, ctx->STACK_SIZE);
             ctx->STACK_SIZE+=1;
             ptr_vector_push(&ctx->locals,&m);
-            compile(ctx,ast->childs.arr[3]);
+            compile(ctx, t->catchblock);
             int32_t catchlocals = m.size;
             ctx->STACK_SIZE = before;
             ctx->locals.size--;

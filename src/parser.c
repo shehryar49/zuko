@@ -452,7 +452,7 @@ ForNode* for_stmt(parser* ctx)
         PARSER_SHIFT_ASSIGN_RETVAL(body, block);
         PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
     }
-    ForNode* f = create_for_node(&ctx->arena, lcv_name, start, end, step, (BlockNode*)body, ctx->lexer.line_num);
+    ForNode* f = create_for_node(&ctx->arena, lcv_name, declare_lcv, start, end, step, (BlockNode*)body, ctx->lexer.line_num);
     CREATE_NODE_OOM_ERROR(f);
     return f;
 
@@ -618,7 +618,7 @@ WhileNode* while_stmt(parser* ctx)
     WhileNode* stmt = create_while_node(&ctx->arena, condition, (BlockNode*)body, ctx->lexer.line_num);
     return stmt;
 }
-DoWhileNode* dowhile_stmt(parser* ctx)
+WhileNode* dowhile_stmt(parser* ctx)
 {
     // dowhile_stmt -> DOWHILE LPAREN expr RPAREN optional_newlines LCB block RCB
     //                 |DOWHILE LPAREN expr RPAREN newline stmt
@@ -633,7 +633,7 @@ DoWhileNode* dowhile_stmt(parser* ctx)
     PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
     PARSER_SHIFT(body, block);
     PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
-    DoWhileNode* stmt = create_dowhile_node(&ctx->arena, condition, (BlockNode*)block, ctx->lexer.line_num);
+    WhileNode* stmt = create_dowhile_node(&ctx->arena, condition, (BlockNode*)block, ctx->lexer.line_num);
     return stmt;
 }
 IfNode* elif_else_blocks(parser* ctx, IfNode* if_stmt)

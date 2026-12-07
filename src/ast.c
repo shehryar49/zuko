@@ -225,7 +225,7 @@ IfNode* create_if_node(arena* a)
     i->if_condition = NULL;    
     return i;
 }
-ForNode* create_for_node(arena* a, char* vname, Node* start, Node* end, Node* step, BlockNode* body, size_t line)
+ForNode* create_for_node(arena* a, char* vname, bool decl_lcv, Node* start, Node* end, Node* step, BlockNode* body, size_t line)
 {
    ForNode* f = arena_alloc(a, sizeof(ForNode));
    if(!f)
@@ -237,6 +237,7 @@ ForNode* create_for_node(arena* a, char* vname, Node* start, Node* end, Node* st
    f->step = step;
    f->line = line;
    f->body = body;
+   f->decl_lcv = decl_lcv;
    return f;
 }
 WhileNode* create_while_node(arena* a, Node* condition, BlockNode* body, size_t line)
@@ -253,13 +254,13 @@ WhileNode* create_while_node(arena* a, Node* condition, BlockNode* body, size_t 
     };
     return w;
 }
-DoWhileNode* create_dowhile_node(arena* a, Node* condition, BlockNode* body, size_t line)
+WhileNode* create_dowhile_node(arena* a, Node* condition, BlockNode* body, size_t line)
 {
-    DoWhileNode* w = arena_alloc(a, sizeof(DoWhileNode));
+    WhileNode* w = arena_alloc(a, sizeof(WhileNode));
     if(!w)
         return NULL;
-    *w = (DoWhileNode) {
-        .base.type = while_node,
+    *w = (WhileNode) {
+        .base.type = dowhile_node,
         .base.next = NULL,
         .body = body,
         .condition = condition,

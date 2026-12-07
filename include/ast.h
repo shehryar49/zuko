@@ -181,6 +181,7 @@ typedef struct ImportNode {
 typedef struct ForNode {
     Node base;
     bool dto_loop;
+    bool decl_lcv;
     char* lcv_name; //loop control variable name
     Node* start;
     Node* end;
@@ -213,14 +214,6 @@ typedef struct BreakNode {
     size_t line;
 }BreakNode;
 
-
-
-typedef struct DoWhileNode {
-    Node base;
-    Node* condition;
-    BlockNode* body;
-    size_t line;
-}DoWhileNode;
 
 typedef struct FileNode {
     Node base;
@@ -301,12 +294,12 @@ ThrowNode* create_throw_node(arena*, Node* value, size_t line);
 ImportNode* create_import_node(arena*, char* name, size_t line);
 Node* create_continue_node(arena*, size_t line);
 Node* create_break_node(arena*, size_t line);
-ForNode* create_for_node(arena*, char* vname, Node* start, Node* end, Node* step, BlockNode* body, size_t line);
+ForNode* create_for_node(arena*, char* vname, bool decl_lcv, Node* start, Node* end, Node* step, BlockNode* body, size_t line);
 ForEachNode* create_foreach_node(arena*, char* vname, Node* iterable, BlockNode* body, size_t line);
 FileNode* create_file_node(arena*, const char* filename, BlockNode* block);
 NamespaceNode* create_namespace_node(arena*, char* name, BlockNode* block, size_t line);
 ClassNode* create_class_node(arena*, char* name, BlockNode* block, size_t line);
-DoWhileNode* create_dowhile_node(arena*, Node* condition, BlockNode* block, size_t line);
+WhileNode* create_dowhile_node(arena*, Node* condition, BlockNode* block, size_t line);
 WhileNode* create_while_node(arena*, Node* condition, BlockNode* block, size_t line);
 FuncArgNode* create_func_arg_node(arena*, char* name, Node* value);
 FuncNode* create_func_node(arena*, char* name, FuncArgNode* args, BlockNode* body, size_t line);

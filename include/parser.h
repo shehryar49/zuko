@@ -43,7 +43,7 @@ ClassNode* class_stmt(parser* ctx);
 BlockNode* class_block(parser* ctx);
 NamespaceNode* namespace_stmt(parser* ctx);
 BlockNode* namespace_block(parser* ctx);
-DoWhileNode* dowhile_stmt(parser* ctx);
+WhileNode* dowhile_stmt(parser* ctx);
 Node* import_stmt(parser* ctx);
 TryCatchNode* trycatch_stmt(parser* ctx);
 ThrowNode* throw_stmt(parser* ctx);
