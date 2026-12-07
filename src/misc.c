@@ -9,7 +9,6 @@
 #include "vm.h"
 #include "zobject.h"
 #include "zuko-src.h"
-#include "token-vector.h"
 #include "lexer.h"
 #include "parser.h"
 #include <stdio.h>
@@ -641,6 +640,8 @@ void run_zuko_code(const char* filename,char* code,int argc,const char* argv[])
     Node* ast = parser_build_tree(ctx);
     compiler_ctx* cctx = create_compiler_context(src);
     uint8_t* bytecode = compile_program(cctx,ast,argc,argv,0);
+    //
+    //
     //dis(bytecode);
     size_t bytecode_len = cctx->bytes_done;
     parser_cleanup(ctx);

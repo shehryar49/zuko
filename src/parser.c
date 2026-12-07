@@ -60,6 +60,9 @@ parser* parser_init(zuko_src* src)
     ctx->lexer.arena = &ctx->arena;
     ctx->namespace_name = NULL;
     ctx->curr_sym = ".root";
+    str_vector empty_vec;
+    str_vector_init(&empty_vec);
+    refgraph_set(&ctx->src->ref_graph, ".root", empty_vec);
     return ctx;
 }
 void parser_cleanup(parser* ctx)
@@ -141,7 +144,7 @@ int optional_newlines(parser* ctx)
         return newlines(ctx);
     return 0;
 }
-Node* program(parser* ctx)
+static Node* program(parser* ctx)
 {
     // program -> block
     token t;

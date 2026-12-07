@@ -7,6 +7,8 @@ add_executable(
   zuko.c 
   src/vm.c 
   src/parser.c
+  src/ast.c
+  src/tokentype_to_content.c
   src/lexer.c
   src/builtinfunc.c
   src/misc.c
@@ -29,7 +31,6 @@ add_executable(
   src/str-vec.c 
   src/token.c 
   src/dyn-str.c 
-  src/token-vector.c
   src/nodeptr_vec.c
   src/ptr-vector.c
   src/sizet_vector.c
@@ -37,6 +38,7 @@ add_executable(
   src/pair-vector.c
   src/builtin-map.c
   src/mem_map.c
+  src/arena.c
   src/signal-handlers.c
 )
 target_compile_definitions(zuko PRIVATE BUILDING_ZUKO_INTERPRETER=1)

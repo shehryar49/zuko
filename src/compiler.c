@@ -45,6 +45,17 @@ SOFTWARE.*/
 
 
 
+char* merge_str(const char* a, const char* b)
+{
+    size_t l1 = strlen(a);
+    size_t l2 = strlen(b);
+
+    char* tmp = malloc(sizeof(char) * (l1 + l2 + 1));
+    memcpy(tmp, a, l1);
+    memcpy(tmp + l1, b, l2);
+    tmp[l1+l2] = 0;
+    return tmp;
+}
 static inline void instruction(compiler_ctx* ctx,enum OPCODE op)
 {
     zbytearr_push(&ctx->bytecode,op);
@@ -73,7 +84,7 @@ void extractSymRef(str_vector* ref,refgraph* graph)//gives the names of symbols 
     str_vector q;
     str_vector_init(&q);
     str_vector_push(&q,".root");
-    //there is no incoming edge on .main
+    //there is no incoming edge on .root
     //ref.emplace(".main",true);
     const char* curr;
     //printf("--begin DFS--\n");
@@ -1191,7 +1202,7 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             {
                 pair_vector_push(&ctx->backpatches,ctx->continue_stmt_idx.arr[i],b);
             }
-            if(ast->type == dowhile_node)
+            if(stmt->type == dowhile_node)
                 pair_vector_push(&ctx->backpatches,offset1_idx,loop_body_begin);
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             //backtrack
@@ -1768,15 +1779,17 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             symtable_destroy(&m);
         }
-        else if (ast->type==func_node || (isGen = ast->type == coro_node))
+        else if (stmt->type==func_node || (isGen = stmt->type == coro_node))
         {
+            AS_NODE_PTR(FuncNode, f, stmt);
+            ctx->line_num = f->line;
+
             int32_t selfIdx= 0;
             if(ctx->infunc)
             {
-                ctx->line_num = atoi(ast->childs.arr[0]->val);
                 compileError(ctx,"SyntaxError","Error function within function not allowed!");
             }
-            const char* name = ast->childs.arr[1]->val;
+            const char* name = f->name;
             bool isRef = (str_vector_search(&ctx->symRef,name) != -1);
             size_t tmp;
             if(ctx->compile_deadcode || isRef || ctx->inclass)
@@ -1806,7 +1819,7 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                         if(!isGen)
                         {
                             compiled_fn* fn = malloc(sizeof(compiled_fn));
-                            fn->fn_node = ast;
+                            fn->fn_node = f;
                             fn->offset = ctx->STACK_SIZE;
                             ptr_vector_push(&ctx->compiled_functions,fn);
                         }
@@ -1828,18 +1841,22 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                         ctx->in_constructor = true;
                     ctx->STACK_SIZE+=1;
                 }
-                for (size_t k =0; k<ast->childs.arr[2]->childs.size; k += 1)
+                FuncArgNode* arg = f->args;
+                uint8_t arg_count = 0;
+                while (arg)
                 {
-                    const char* n = ast->childs.arr[2]->childs.arr[k]->val;
-                    if(ast->childs.arr[2]->childs.arr[k]->childs.size!=0)
+                    const char* n = arg->name;
+                    if(arg->default_value)
                     {
                         if(isGen)
                             compileError(ctx,"SyntaxError","Error default parameters not supported for couroutines");
-                        expr_bytecode(ctx,ast->childs.arr[2]->childs.arr[k]->childs.arr[0]);
+                        expr_bytecode(ctx,arg->default_value);
                         def_param +=1;
                     }
                     symtable_emplace(&C,n,ctx->STACK_SIZE);
                     ctx->STACK_SIZE+=1;
+                    arg = (FuncArgNode*)arg->base.next;
+                    arg_count++;
                 }
                 if(isGen)
                     zbytearr_push(&ctx->bytecode,LOAD_CO);
@@ -1850,9 +1867,9 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                 foo = add_to_vm_strings(name);
                 i32_operand(ctx,foo);
                 if(ctx->inclass)
-                    zbytearr_push(&ctx->bytecode,ast->childs.arr[2]->childs.size+1);
+                    zbytearr_push(&ctx->bytecode, arg_count + 1);
                 else
-                    zbytearr_push(&ctx->bytecode,ast->childs.arr[2]->childs.size);
+                    zbytearr_push(&ctx->bytecode, arg_count);
                 //Push number of optional parameters
                 if(!isGen)
                 {
@@ -1871,7 +1888,7 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                 
                 ctx->infunc = true;
                 ctx->in_coroutine = isGen;
-                size_t funcBody_size = compile(ctx,ast->childs.arr[3]);
+                size_t funcBody_size = compile(ctx, f->body); 
                 ctx->infunc = false;
                 
                 ctx->in_constructor = false;
@@ -1907,17 +1924,18 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             }
             isGen = false;
         }
-        else if(ast->type==class_node || ast->type==extclass_node)
+        else if(stmt->type==class_node || stmt->type==extclass_node)
         {
-            bool extendedClass = (ast->type == extclass_node);
-            const char* name = ast->childs.arr[1]->val;
+            AS_NODE_PTR(ClassNode, c, stmt);
+            ctx->line_num = c->line;
+            bool extendedClass = (stmt->type == extclass_node);
+            const char* name = c->name;
             bool isRef = (str_vector_search(&ctx->symRef,name) != -1);
             if(!REPL_MODE && !isRef)
             {
                 //class not referenced in source code
                 //no need to compile
-                ctx->last_stmt_type = ast->type;
-                ast = ast->childs.arr[ast->childs.size-1]; 
+                stmt = stmt->next;
                 continue;
             }
             size_t tmp;
@@ -1928,10 +1946,10 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             }
             symtable_emplace(&ctx->globals,name,ctx->STACK_SIZE);
             ctx->STACK_SIZE+=1;
-            scan_class(ctx,ast->childs.arr[(extendedClass) ? 3: 2]); // sets curr_class_members
+            scan_class(ctx, c);
             if(extendedClass)
             {
-                expr_bytecode(ctx,ast->childs.arr[2]);
+                //expr_bytecode(ctx, c->base_class);
             }
             for(size_t i=0;i<ctx->curr_class_members.size;i++)
             {
@@ -1953,10 +1971,7 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             ctx->inclass = true;
             ctx->classname = name;
             size_t block_size;
-            if(extendedClass)
-                block_size = compile(ctx,ast->childs.arr[3]);
-            else
-                block_size = compile(ctx,ast->childs.arr[2]);
+            block_size = compile(ctx, c->body);
             ctx->inclass = false;
             symtable_destroy(&M);
             ctx->locals.size--;
@@ -1976,19 +1991,22 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             i32_operand(ctx,foo);
             ctx->bytes_done+=1;
         }
-        else if (ast->type == return_node)
+        else if (stmt->type == return_node)
         {
+            AS_NODE_PTR(ReturnNode, r, stmt);
+            ctx->line_num = r->line;
+
             if(ctx->in_constructor)
                 compileError(ctx,"SyntaxError","Error class constructors should not return anything!");
             //stmt in it's block
-            if(ast->childs.arr[1]->type == num_node && is_int32(ast->childs.arr[1]->val))
+            if(r->val->type == num_node)
             {
                 instruction(ctx,RETURN_INT32);
-                i32_operand(ctx,atoi(ast->childs.arr[1]->val));
+                i32_operand(ctx,atoi(((IdNode*)r->val)->val));
             }
             else
             {
-                expr_bytecode(ctx,ast->childs.arr[1]);
+                expr_bytecode(ctx, r->val);
                 add_lntable_entry(ctx,ctx->bytes_done);
                 if(ctx->in_coroutine)
                     zbytearr_push(&ctx->bytecode,CO_STOP);
@@ -1997,24 +2015,26 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                 ctx->bytes_done += 1;
             }
         }
-        else if (ast->type == throw_node)
+        else if (stmt->type == throw_node)
         {
-            expr_bytecode(ctx,ast->childs.arr[1]);
+            AS_NODE_PTR(ThrowNode, t, stmt);
+            ctx->line_num = t->line;
+            expr_bytecode(ctx, t->val);
             add_lntable_entry(ctx,ctx->bytes_done);
             zbytearr_push(&ctx->bytecode,THROW);
             ctx->bytes_done += 1;
         }
-        else if (ast->type == yield_node)
+        else if (stmt->type == yield_node)
         {
             if(ctx->in_constructor)
                 compileError(ctx,"SyntaxError","Error class constructor can not be generators!");
-            
-            expr_bytecode(ctx,ast->childs.arr[1]);            
+            AS_NODE_PTR(ReturnNode, y, stmt);
+            expr_bytecode(ctx,y->val);            
             add_lntable_entry(ctx,ctx->bytes_done);
             zbytearr_push(&ctx->bytecode,YIELD);
             ctx->bytes_done += 1;
         }
-        else if (ast->type == break_node)
+        else if (stmt->type == break_node)
         {
             zbytearr_push(&ctx->bytecode,GOTONPSTACK);
             sizet_vector_push(&ctx->break_stmt_idx,ctx->bytes_done+5);
@@ -2028,12 +2048,12 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
             i32_operand(ctx,foo);
             ctx->bytes_done += 1;
         }
-        else if(ast->type==gc_node)
+        else if(stmt->type==gc_node)
         {
             zbytearr_push(&ctx->bytecode,GC);
             ctx->bytes_done+=1;
         }
-        else if (ast->type == continue_node)
+        else if (stmt->type == continue_node)
         {
             if(ctx->infor)
             {
@@ -2057,21 +2077,27 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                 ctx->bytes_done += 1;
             }
         }
-        else if (ast->type == call_node)
+        else if (stmt->type == call_node)
         {
-            const char* name = ast->childs.arr[1]->val;
-            bool udf = !function_exists(name);  
+            AS_NODE_PTR(CallNode, c, stmt);
+             
+            const char* name = ((IdNode*)c->fn) ->val; //IMPORTANT 
+            bool udf = !function_exists(name);
             if (udf)
             {
-                expr_bytecode(ctx,ast);
+                expr_bytecode(ctx, (Node*)stmt);
                 zbytearr_push(&ctx->bytecode,POP_STACK);
                 ctx->bytes_done+=1;
             }
             else
             {
-                for (size_t k = 0; k < ast->childs.arr[2]->childs.size; k += 1)
+                Node* arg = c->args;
+                uint8_t arg_count = 0;
+                while (arg)
                 {
-                    expr_bytecode(ctx,ast->childs.arr[2]->childs.arr[k]);
+                    expr_bytecode(ctx, arg);
+                    arg = arg->next;
+                    arg_count++;
                 }
                 add_lntable_entry(ctx,ctx->bytes_done);
                 zbytearr_push(&ctx->bytecode,CALL);
@@ -2097,26 +2123,28 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
                     foo = index;
                 i32_operand(ctx,foo);
                 ctx->bytes_done += 1;
-                zbytearr_push(&ctx->bytecode,(char)ast->childs.arr[2]->childs.size);
+                zbytearr_push(&ctx->bytecode, arg_count);
 
             }
         }
-        else if(ast->type == file_node)
+        else if(stmt->type == file_node)
         {
+            AS_NODE_PTR(FileNode, f, stmt);
+        
             if(ctx->infunc)
                 compileError(ctx,"SyntaxError","Error file import inside function!");
             if(ctx->inclass)
                 compileError(ctx,"SyntaxError","Error file import inside class!");
                 
             const char* C = ctx->filename;
-            ctx->filename = ast->childs.arr[1]->val;
+            ctx->filename = f->filename;
             short K = ctx->fileTOP;
             ctx->fileTOP = str_vector_search(ctx->files,ctx->filename);
             bool a = ctx->infunc;
             bool b = ctx->inclass;
             ctx->infunc = false;
             ctx->inclass = false;
-            size_t size = compile(ctx,ast->childs.arr[2]);
+            size_t size = compile(ctx, f->block);
             ctx->infunc = a;
             ctx->inclass = b;
             ctx->filename = C;
@@ -2124,11 +2152,11 @@ size_t compile(compiler_ctx* ctx,BlockNode* block)
         }
         else
         {
-            printf("SyntaxError in file %s\n%s\nThe line does not seem to be a meaningful statement!\n", ctx->filename, NodeTypeNames[(int)ast->type]);
+            printf("SyntaxError in file %s\n%s\nThe line does not seem to be a meaningful statement!\n", ctx->filename,"dummy_node_typename");
             exit(1);
         }
-        ctx->last_stmt_type = ast->type;
-        ast = ast->childs.arr[ast->childs.size-1];
+        ctx->last_stmt_type = stmt->type;
+        stmt = stmt->next;
     }
     return ctx->bytes_done - bytes_done_before;
 
@@ -2290,7 +2318,7 @@ uint8_t* compile_program(compiler_ctx* ctx,Node* ast,int32_t argc,const char* ar
         ThrowError = make_error_class(ctx,"ThrowError",Error);
         MaxRecursionError =make_error_class(ctx,"MaxRecursionError",Error);
     }
-    compile(ctx,ast);
+    compile(ctx, (BlockNode*)ast);
     bool pop_globals = !(options & OPT_NOPOP_GLOBALS);
     if(ctx->globals.size!=0 && pop_globals)
     {

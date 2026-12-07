@@ -1,3 +1,5 @@
+#ifndef ZUKO_PARSER_H
+#define ZUKO_PARSER_H
 #include <stdio.h>
 #include <stdlib.h>
 #include "lexer.h"
@@ -27,7 +29,7 @@ parser* parser_init(zuko_src* src);
 void parser_prettyprint_error(parser*);
 void parser_cleanup(parser*);
 Node* parser_build_tree(parser* ctx);
-Node* program(parser* ctx);
+static Node* program(parser* ctx);
 BlockNode* block(parser* ctx);
 Node* stmt(parser* ctx);
 int newlines(parser* ctx);
@@ -61,3 +63,5 @@ Node* H(parser* ctx);
 Node* comma_separated_expr(parser*);
 Node* dictionary(parser*);
 
+
+#endif
