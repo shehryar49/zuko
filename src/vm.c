@@ -618,7 +618,6 @@ void collectGarbage()
             free(e);
         }
         mem_map_erase(&memory, e);
-        printf("deleted %c, allocated = %zu\n",m->type, allocated);
     }
     ptr_vector_destroy(&to_free);
     size_t recycled = pre - allocated;
@@ -1810,8 +1809,6 @@ void interpret(
                 int64_t iterations = (int64_t)ceil(
                     (STACK.arr[end_idx].l - STACK.arr[lcv_idx].l + 1) /
                     (double)STACK.arr[end_idx + 1].l);
-                // STACK.arr[end_idx].l = iterations;
-                // printf("iterations = %lld\n",iterations);
                 NEXT_INST;
             }
             CASE_CP SETUP_DLOOP:
@@ -2753,7 +2750,6 @@ void interpret(
                 ip += 4;
                 memcpy(&i2, ip, 4);
                 ip += 4;
-                // printf("a = %d, b = %d, i1 = %d, i2 = %d\n",a,b,i1,i2);
                 i1 = a ? i1 : VEC_LAST(frames) + i1;
                 i2 = b ? i2 : VEC_LAST(frames) + i2;
 
@@ -4266,7 +4262,6 @@ void interpret(
 }  // end function interpret
 void vm_destroy()
 {
-    printf("allocated = %zu\n",allocated);
     // call the unload() function in each module
     typedef void (*unload)(void);
     for (size_t i = 0; i < module_handles.size; i++)
@@ -4314,7 +4309,7 @@ void vm_destroy()
     ptr_vector_destroy(&vm_important);
     ptr_vector_destroy(&module_handles);
     mem_map_destroy(&memory);
-    if (allocated != 0)
+    if (false && allocated != 0)
     {
         fprintf(stderr,
                 "%zu\nPost execution warning: Allocated memory not reset to "

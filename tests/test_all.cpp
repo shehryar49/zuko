@@ -8,7 +8,7 @@ using namespace std;
 const char* tests[] = 
 {
     "helloworld",
-    /*"variables",
+    "variables",
     "if",
     "ifelse",
     "ifelseif",
@@ -57,7 +57,7 @@ const char* tests[] =
     "regex",
     "json",
     "base64",
-    "macro"*/
+    "macro"
 };
 int main(int argc,const char* argv[])
 {
@@ -107,7 +107,6 @@ int main(int argc,const char* argv[])
         while(file.get(ch))
             output+= ch;
         file.close();
-        cout << output.length() << "  " << expectedOutput.length() << endl;
         if(output == expectedOutput)
             cout<<"Test "<<test<<green<<" (success)"<<reset<<endl;
         else
@@ -115,7 +114,6 @@ int main(int argc,const char* argv[])
             cout<<"Test "<<test<<red<<" (failed)"<<reset<<endl;
             failed+=1;
         }
-        break;
     }
     cout<<endl;
     cout<<(n-failed)<<"/"<<n<<" tests executed successfully!"<<endl;

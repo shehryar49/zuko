@@ -989,6 +989,8 @@ void scan_class(compiler_ctx* ctx, ClassNode* c)
 
 size_t compile(compiler_ctx* ctx, BlockNode* block)
 {
+    if(!block)
+    {puts("NULL blocked passed");return 0;}
     size_t bytes_done_before = ctx->bytes_done;
     bool isGen = false;
     bool dfor = false;
@@ -2343,7 +2345,7 @@ uint8_t* compile_program(compiler_ctx* ctx, Node* ast, int32_t argc,
     ctx->backpatches.size = 0;
     if (ctx->bytecode.size == 0)
     {
-        /*symtable_emplace(&ctx->globals, "argv", 0);
+        symtable_emplace(&ctx->globals, "argv", 0);
         symtable_emplace(&ctx->globals, "stdin", 1);
         symtable_emplace(&ctx->globals, "stdout", 2);
         symtable_emplace(&ctx->globals, "stderr", 3);
@@ -2402,12 +2404,8 @@ uint8_t* compile_program(compiler_ctx* ctx, Node* ast, int32_t argc,
         FileSeekError = make_error_class(ctx, "FileSeekError", Error);
         ImportError = make_error_class(ctx, "ImportError", Error);
         ThrowError = make_error_class(ctx, "ThrowError", Error);
-        MaxRecursionError = make_error_class(ctx, "MaxRecursionError", Error);*/
+        MaxRecursionError = make_error_class(ctx, "MaxRecursionError", Error);
     }
-    extern size_t allocated;
-    printf("allocated = %zu\n",allocated);
-    vm_destroy();
-    exit(0);
     compile(ctx, (BlockNode*)ast);
     bool pop_globals = !(options & OPT_NOPOP_GLOBALS);
     if (ctx->globals.size != 0 && pop_globals)
@@ -2443,6 +2441,7 @@ void compiler_destroy(compiler_ctx* ctx)
 {
     for (size_t i = 0; i < ctx->compiled_functions.size; i++)
         free(ctx->compiled_functions.arr[i]);
+    
     sizet_vector_destroy(&ctx->and_jumps);
     sizet_vector_destroy(&ctx->or_jumps);
     symtable_destroy(&ctx->globals);

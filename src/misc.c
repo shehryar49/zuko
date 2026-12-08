@@ -14,6 +14,7 @@
 #include "ptr-vector.h"
 #include "signal-handlers.h"
 #include "vm.h"
+#include "zbytearray.h"
 #include "zobject.h"
 #include "zuko-src.h"
 
@@ -635,20 +636,20 @@ void run_zuko_code(const char* filename, char* code, int argc,
     Node* ast = parser_build_tree(ctx);
     compiler_ctx* cctx = create_compiler_context(src);
     uint8_t* bytecode = compile_program(cctx, ast, argc, argv, 0);
+    zbytearr tmp = cctx->bytecode;
     //
     //
-    dis(bytecode);
+    //dis(bytecode);
     size_t bytecode_len = cctx->bytes_done;
     parser_cleanup(ctx);
     compiler_destroy(cctx);
     // It's showtime baby
     vm_load(bytecode, bytecode_len, src);
     interpret(0, true);
-    puts("ran successfully");
-    vm_destroy();
-    puts("vm destroyed");
     zuko_src_destroy(src);
-    free(bytecode);
+    zbytearr_destroy(&tmp);
+    //return;
+    vm_destroy();
 }
 
 void promote_numeric_type(zobject* a, char t)
