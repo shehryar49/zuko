@@ -11,6 +11,7 @@
 
 #include "dyn-str.h"
 #include "inttypes.h"
+#include "misc.h"
 #include "token.h"
 
 const char* keywords[] = {
@@ -61,8 +62,8 @@ token make_error_token(size_t ln, const char* content)
 }
 static inline char* int64_to_str_on_arena(lexer* ctx, int64_t value)
 {
-    char buffer[20];
-    snprintf(buffer, 20, "%" PRId64, value);
+    char buffer[21];
+    snprintf(buffer, sizeof(buffer), "%" PRId64, value);
     return alloc_str(ctx->arena, buffer, strlen(buffer));
 }
 token resolve_macro(lexer* ctx, const char* name, size_t length)
@@ -290,8 +291,8 @@ token HEX_LITERAL(lexer* ctx)
             break;
         j += 1;
     }
-    ctx->k = j - 1;
-
+    ctx->k = j;
+    
     if (digits_len == 1 || digits_len == 2)  // byte
     {
         if (digits_len == 1)
@@ -300,25 +301,23 @@ token HEX_LITERAL(lexer* ctx)
             buffer[0] = '0';
             digits_len = 2;
         }
-        i.type = BYTE_TOKEN;
+        i.type = NUM_TOKEN;
         i.ln = ctx->line_num;
-        i.content = alloc_str(ctx->arena, buffer, 3);
+        i.content = int64_to_str_on_arena(ctx, hex_to_int64(buffer));
         return i;
     }
     else if (digits_len >= 3 && digits_len <= 8)  // int32
     {
         i.type = NUM_TOKEN;
         i.ln = ctx->line_num;
-        i.content =
-            strdup("10");  // IMPORTANT int64_to_str(hex_to_int32(b.arr));
+        i.content = int64_to_str_on_arena(ctx, hex_to_int64(buffer));
         return i;
     }
     else if (digits_len > 8 && digits_len <= 16)  // int64
     {
         i.type = NUM_TOKEN;
         i.ln = ctx->line_num;
-        i.content =
-            strdup("10");  // IMPORTANT int64_to_str(hex_to_int64(b.arr));
+        i.content = int64_to_str_on_arena(ctx, hex_to_int64(buffer));
         return i;
     }
     return make_error_token(ctx->line_num, "Invalid Syntax");

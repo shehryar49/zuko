@@ -28,7 +28,7 @@ SOFTWARE.*/
 #include "builtin-map.h"
 #include "builtinfunc.h"
 #include "byte_src.h"
-#include "convo.h"
+#include "conversions.h"
 #include "lntable.h"
 #include "misc.h"
 #include "opcode.h"

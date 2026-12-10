@@ -1,12 +1,10 @@
 #include "misc.h"
 
 #include <ctype.h>
-#include <errno.h>
 #include <stdio.h>
 
 #include "compiler.h"
-#include "convo.h"
-#include "dis.h"
+#include "conversions.h"
 #include "dyn-str.h"
 #include "lexer.h"
 #include "module.h"
@@ -634,6 +632,11 @@ void run_zuko_code(const char* filename, char* code, int argc,
     zuko_src* src = create_source(filename, code);
     parser* ctx = parser_init(src);
     Node* ast = parser_build_tree(ctx);
+    if(!ast)
+    {
+        parser_prettyprint_error(ctx);
+        return;
+    }
     compiler_ctx* cctx = create_compiler_context(src);
     uint8_t* bytecode = compile_program(cctx, ast, argc, argv, 0);
     zbytearr tmp = cctx->bytecode;

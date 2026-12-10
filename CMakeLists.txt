@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16.3 FATAL_ERROR)
 project(zuko)
-set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_C_STANDARD 17)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_executable( 
   zuko 
@@ -13,7 +13,7 @@ add_executable(
   src/builtinfunc.c
   src/misc.c
   src/overflow.c
-  src/convo.c  
+  src/conversions.c  
   src/compiler.c 
   src/repl.c 
   src/zobject.c 

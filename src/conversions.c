@@ -1,5 +1,8 @@
-#include "convo.h"
-
+#include "conversions.h"
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
 #include <ctype.h>
 
 char* double_to_str(double f)

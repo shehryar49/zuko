@@ -3,10 +3,7 @@
 // This file contains functions for performing various conversions
 
 #include <inttypes.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-#include "misc.h"
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C"
