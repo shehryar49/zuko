@@ -366,6 +366,7 @@ void print_file_node(Node*, int);
 void print_func_node(Node*, int);
 void print_nop_node(Node*, int);
 void print_namespace_node(Node*, int);
+void print_bool_node(Node*, int);
 // Helpers
 void block_add_stmt(BlockNode*, Node*);
 void add_slist_elem(Node**, void*);

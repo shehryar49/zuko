@@ -321,7 +321,7 @@ void expr_bytecode(compiler_ctx* ctx, Node* ast)
     else if (ast->type == bool_node)
     {
         AS_NODE_PTR(BoolNode, n, ast);
-        instruction(ctx, (n->value) ? LOAD_FALSE : LOAD_TRUE);
+        instruction(ctx, (n->value) ? LOAD_TRUE : LOAD_FALSE);
         ;
         return;
     }
@@ -1758,11 +1758,11 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
                 elif_block = elif_block->next;
                 elif_condition = elif_condition->next;
             }
-
+            if(!i->elseblock)
+                {stmt = stmt->next; continue;}  
             symtable_clear(&m);
             ptr_vector_push(&ctx->locals, &m);
             before = ctx->STACK_SIZE;
-
             compile(ctx, (BlockNode*)i->elseblock);  // compile else block
             ctx->STACK_SIZE = before;
             size_t elseLocals = m.size;

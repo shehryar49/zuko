@@ -549,7 +549,7 @@ ast_printer printers[] = {print_var_node,
                           print_not_implemented,  // float_node
                           print_not_implemented,  // nil_node
                           print_not_implemented,  // str_node
-                          print_not_implemented,  // bool_node
+                          print_bool_node,  // bool_node
                           print_not_implemented,  // byte_node
                           print_id_node,  // id_node
                           print_not_implemented,  // program_node
@@ -641,9 +641,13 @@ void print_if_node(Node* n, int spaces)
     puts("|if");
     CALL_PRINTER(i->if_condition);
     CALL_PRINTER(i->if_block);
-    CALL_PRINTER_SLIST(i->elif_conditions);
-    CALL_PRINTER_SLIST(i->elif_blocks);
-    CALL_PRINTER(i->elseblock);
+    if(i->elif_conditions && i->elif_blocks)
+    {
+        CALL_PRINTER_SLIST(i->elif_conditions);
+        CALL_PRINTER_SLIST(i->elif_blocks);
+    }
+    if(i->elseblock)
+        CALL_PRINTER(i->elseblock);
 }
 void print_num_node(Node* n, int spaces)
 {
@@ -688,4 +692,10 @@ void print_div_node(Node* n, int spaces)
     puts("|div");
     CALL_PRINTER(a->lhs);
     CALL_PRINTER(a->rhs);
+}
+void print_bool_node(Node* n, int spaces)
+{
+    BoolNode* b = (BoolNode*)n;
+    PRINT_SPACES(spaces);
+    puts((b->value) ? "|true" : "|false");
 }

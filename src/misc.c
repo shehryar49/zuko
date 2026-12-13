@@ -6,8 +6,8 @@
 #include "compiler.h"
 #include "conversions.h"
 #include "dyn-str.h"
-#include "lexer.h"
 #include "module.h"
+#include "dis.h"
 #include "parser.h"
 #include "ptr-vector.h"
 #include "signal-handlers.h"
@@ -632,17 +632,19 @@ void run_zuko_code(const char* filename, char* code, int argc,
     zuko_src* src = create_source(filename, code);
     parser* ctx = parser_init(src);
     Node* ast = parser_build_tree(ctx);
-    if(!ast)
+    if(!ast || ctx->had_error)
     {
         parser_prettyprint_error(ctx);
         return;
     }
+    //print_ast(ast, 0);
     compiler_ctx* cctx = create_compiler_context(src);
     uint8_t* bytecode = compile_program(cctx, ast, argc, argv, 0);
     zbytearr tmp = cctx->bytecode;
     //
     //
-    //dis(bytecode);
+    dis(bytecode);
+    return;
     size_t bytecode_len = cctx->bytes_done;
     parser_cleanup(ctx);
     compiler_destroy(cctx);
