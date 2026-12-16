@@ -643,8 +643,7 @@ void run_zuko_code(const char* filename, char* code, int argc,
     zbytearr tmp = cctx->bytecode;
     //
     //
-    dis(bytecode);
-    return;
+    //dis(bytecode);
     size_t bytecode_len = cctx->bytes_done;
     parser_cleanup(ctx);
     compiler_destroy(cctx);

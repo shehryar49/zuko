@@ -1678,8 +1678,8 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
         {
             AS_NODE_PTR(IfNode, i, stmt);
 
-            size_t offset1_idx;
-            size_t offset2_idx;
+            size_t offset1_idx = 0;
+            size_t offset2_idx = 0;
             size_t after_else_offset;
             expr_bytecode(ctx, i->if_condition);  // load if condition
             zbytearr_push(&ctx->bytecode, GOTOIFFALSE);
@@ -1696,23 +1696,18 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             ctx->STACK_SIZE = before;
             int32_t iflocals = m.size;
             ctx->locals.size--;
-
-            if (iflocals != 0)
+            
+            if(i->elif_blocks || i->elseblock) // add jump to skip 
             {
-                zbytearr_push(&ctx->bytecode, GOTONPSTACK);
-                i32_operand(ctx, iflocals);
+                zbytearr_push(&ctx->bytecode, (iflocals) ? GOTONPSTACK : GOTO);
+                if(iflocals)
+                    i32_operand(ctx, iflocals);
                 offset2_idx = ctx->bytes_done + 1;
                 i32_operand(ctx, 0);
-                ctx->bytes_done += 1;
+                ctx->bytes_done++;
             }
-            else
-            {
-                zbytearr_push(&ctx->bytecode, GOTO);
-                offset2_idx = ctx->bytes_done + 1;
-                i32_operand(ctx, 0);
-                ctx->bytes_done += 1;
-            }
-
+            
+//
             pair_vector_push(&ctx->backpatches, offset1_idx, ctx->bytes_done);
             Node* elif_block = i->elif_blocks;
             Node* elif_condition = i->elif_conditions;
@@ -1776,7 +1771,8 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             for (size_t i = 0; i < the_end.size; i++)
                 pair_vector_push(&ctx->backpatches, the_end.arr[i],
                                  ctx->bytes_done);
-            pair_vector_push(&ctx->backpatches, offset2_idx, ctx->bytes_done);
+            if(offset2_idx)
+                pair_vector_push(&ctx->backpatches, offset2_idx, ctx->bytes_done);
             symtable_destroy(&m);
             sizet_vector_destroy(&the_end);
         }
