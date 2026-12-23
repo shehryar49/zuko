@@ -4025,8 +4025,7 @@ void interpret(
             }
             CASE_CP JMP:
             {
-                ip += 1;
-                memcpy(&i1, ip, sizeof(int32_t));
+                memcpy(&i1, ip++, sizeof(int32_t));
                 ip += 3;
                 int32_t where = ip - program + i1 + 1;
                 ip = program + where - 1;

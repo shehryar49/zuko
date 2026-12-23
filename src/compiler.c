@@ -33,7 +33,6 @@ SOFTWARE.*/
 #include "misc.h"
 #include "opcode.h"
 #include "pair-vector.h"
-#include "parser.h"
 #include "ptr-vector.h"
 #include "refgraph.h"
 #include "repl.h"
@@ -1674,6 +1673,7 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             symtable_destroy(&m);
         }*/
+        
         else if (stmt->type == if_node)
         {
             AS_NODE_PTR(IfNode, i, stmt);
@@ -1683,7 +1683,7 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             size_t after_else_offset;
             expr_bytecode(ctx, i->if_condition);  // load if condition
             zbytearr_push(&ctx->bytecode, GOTOIFFALSE);
-            offset1_idx = ctx->bytes_done + 1;
+            offset1_idx = ctx->bytes_done + 1; // save for backpatching
             i32_operand(ctx, 0);
 
             ctx->bytes_done += 1;
