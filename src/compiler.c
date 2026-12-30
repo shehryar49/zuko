@@ -60,6 +60,26 @@ static inline void instruction(compiler_ctx* ctx, enum OPCODE op)
     zbytearr_push(&ctx->bytecode, op);
     ctx->bytes_done++;
 }
+static inline void instruction_op_i32(compiler_ctx* ctx, enum OPCODE op, int32_t operand)
+{
+    size_t sz = ctx->bytecode.size;
+    zbytearr_resize(&ctx->bytecode, sz + 1 + sizeof(int32_t));
+    ctx->bytecode.arr[sz] = op;
+    memcpy(ctx->bytecode.arr + sz + 1, &operand, sizeof(int32_t));
+    ctx->bytes_done += 1 + sizeof(int32_t);
+}
+static inline void instruction_op_i32_i32(compiler_ctx* ctx, enum OPCODE op, int32_t operand1, int32_t operand2)
+{
+    size_t sz = ctx->bytecode.size;
+    zbytearr_resize(&ctx->bytecode, sz + 1 + sizeof(int32_t) + sizeof(int32_t));
+    ctx->bytecode.arr[sz] = op;
+    memcpy(ctx->bytecode.arr + sz + 1, &operand1, sizeof(int32_t));
+    memcpy(ctx->bytecode.arr + sz + 1 + sizeof(int32_t), &operand2, sizeof(int32_t));
+    ctx->bytes_done += 1 + sizeof(int32_t) + sizeof(int32_t);
+}
+
+
+
 static inline void i32_operand(compiler_ctx* ctx, int32_t operand)
 {
     size_t sz = ctx->bytecode.size;
@@ -74,7 +94,10 @@ static inline void i64_operand(compiler_ctx* ctx, int64_t operand)
     memcpy(ctx->bytecode.arr + sz, &operand, sizeof(int64_t));
     ctx->bytes_done += sizeof(int64_t);
 }
-
+static inline void backpatch(compiler_ctx* ctx, size_t idx, int32_t val)
+{
+    memcpy(ctx->bytecode.arr + idx, &val, sizeof(val));
+}
 extern ptr_vector vm_strings;
 extern ptr_vector vm_builtin;
 extern ptr_vector vm_important;
@@ -986,6 +1009,27 @@ void scan_class(compiler_ctx* ctx, ClassNode* c)
     }
 }
 
+static inline bool is_only_if(Node* s)
+{
+    AS_NODE_PTR(IfNode, i, s);
+    return !(i->elif_blocks) && !(i->elseblock);
+}
+static inline bool is_ifelif(Node* s)
+{
+    AS_NODE_PTR(IfNode, i, s);
+    return i->elif_blocks && !(i->elseblock);
+}
+static inline bool is_ifelse(Node* s)
+{
+    AS_NODE_PTR(IfNode, i, s);
+    return i->elseblock && !(i->elif_blocks);
+}
+static inline bool is_ifelifelse(Node* s)
+{
+    AS_NODE_PTR(IfNode, i, s);
+    return i->elif_blocks && i->elseblock;
+}
+
 size_t compile(compiler_ctx* ctx, BlockNode* block)
 {
     if(!block)
@@ -1620,7 +1664,7 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             pair_vector_push(&ctx->backpatches,offset1_idx,ctx->bytes_done);
             symtable_destroy(&m);
         }
-        else if (ast->type == ifelse_node)
+        /*else if (ast->type == ifelse_node)
         {
             size_t offset1_idx;
             size_t offset2_idx;
@@ -1673,21 +1717,15 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             pair_vector_push(&ctx->backpatches,offset2_idx,ctx->bytes_done);
             symtable_destroy(&m);
         }*/
-        
-        else if (stmt->type == if_node)
+        else if(stmt->type == if_node && is_only_if(stmt))
         {
             AS_NODE_PTR(IfNode, i, stmt);
+            size_t jmp_offset_idx = 0;
 
-            size_t offset1_idx = 0;
-            size_t offset2_idx = 0;
-            size_t after_else_offset;
-            expr_bytecode(ctx, i->if_condition);  // load if condition
-            zbytearr_push(&ctx->bytecode, GOTOIFFALSE);
-            offset1_idx = ctx->bytes_done + 1; // save for backpatching
-            i32_operand(ctx, 0);
-
-            ctx->bytes_done += 1;
-
+            expr_bytecode(ctx, i->if_condition);
+            jmp_offset_idx = ctx->bytes_done + 1;
+            instruction_op_i32(ctx, GOTOIFFALSE, 0);
+          
             symtable m;
             symtable_init(&m);
             ptr_vector_push(&ctx->locals, &m);
@@ -1697,16 +1735,89 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             int32_t iflocals = m.size;
             ctx->locals.size--;
             
-            if(i->elif_blocks || i->elseblock) // add jump to skip 
-            {
-                zbytearr_push(&ctx->bytecode, (iflocals) ? GOTONPSTACK : GOTO);
-                if(iflocals)
-                    i32_operand(ctx, iflocals);
-                offset2_idx = ctx->bytes_done + 1;
-                i32_operand(ctx, 0);
-                ctx->bytes_done++;
-            }
+            if(iflocals == 1)
+                instruction(ctx, POP_STACK); // save bytecode size if only 1 item is to be popped
+            else if(iflocals > 1 )
+                instruction_op_i32(ctx, NPOP_STACK, iflocals);
+
+            backpatch(ctx, jmp_offset_idx, ctx->bytes_done); // configure a jump at this point
+        }
+        else if(stmt->type == if_node && is_ifelse(stmt))
+        {
+            AS_NODE_PTR(IfNode, i, stmt);
+            int32_t jmp1_offset_idx = 0;
+            int32_t jmp2_offset_idx = 0;
+
+            expr_bytecode(ctx, i->if_condition);
+            jmp1_offset_idx = ctx->bytes_done + 1;
+            instruction_op_i32(ctx, GOTOIFFALSE, 0);
+          
+            symtable m;
+            symtable_init(&m);
+            ptr_vector_push(&ctx->locals, &m);
+            int32_t before = ctx->STACK_SIZE;
+            compile(ctx, i->if_block);  // compile if block
+            ctx->STACK_SIZE = before;
+            int32_t iflocals = m.size;
+            ctx->locals.size--;
             
+            if(iflocals)
+                instruction_op_i32_i32(ctx, GOTONPSTACK, iflocals, 0);
+            else
+                instruction_op_i32(ctx, GOTO, 0);
+
+            jmp2_offset_idx = ctx->bytes_done - sizeof(int32_t);
+
+
+            backpatch(ctx, jmp1_offset_idx, ctx->bytes_done); // configure if's false jump to this point
+
+            m.size = 0;
+            ptr_vector_push(&ctx->locals, &m);
+            before = ctx->STACK_SIZE;
+            compile(ctx, i->elseblock);  // compile else block
+            ctx->STACK_SIZE = before;
+            int32_t elselocals = m.size;
+            ctx->locals.size--;
+
+            if(elselocals == 1)
+                instruction(ctx, POP_STACK);
+            else if(elselocals > 1)
+                instruction_op_i32(ctx, NPOP_STACK, elselocals);
+
+            backpatch(ctx, jmp2_offset_idx, ctx->bytes_done);
+            
+        }
+        else if (stmt->type == if_node && is_ifelifelse(stmt))
+        {
+            AS_NODE_PTR(IfNode, i, stmt);
+            
+            int32_t jmp1_offset_idx = 0; //offset to jump past the if block
+            int32_t jmp2_offset_idx = 0;
+            int32_t jmp3_offset_idx = 0;
+            int32_t jmp4_offset_idx = 0;
+            int32_t jmp5_offset_idx = 0;
+            
+            expr_bytecode(ctx, i->if_condition);  // load if condition
+            instruction_op_i32(ctx, GOTOIFFALSE, 0);
+            jmp1_offset_idx = ctx->bytes_done - 4;
+
+            symtable m;
+            symtable_init(&m);
+            ptr_vector_push(&ctx->locals, &m);
+            int32_t before = ctx->STACK_SIZE;
+            compile(ctx, i->if_block);  // compile if block
+            ctx->STACK_SIZE = before;
+            int32_t iflocals = m.size;
+            ctx->locals.size--;
+
+            if(iflocals)
+                instruction_op_i32_i32(ctx, GOTONPSTACK, iflocals, 0);
+            else
+                instruction_op_i32(ctx, GOTO, 0);
+
+            jmp2_offset_idx = ctx->bytes_done - 4;
+
+            backpatch(ctx, jmp1_offset_idx, ctx->bytes_done); // configure if's false jmp to here      
 //
             pair_vector_push(&ctx->backpatches, offset1_idx, ctx->bytes_done);
             Node* elif_block = i->elif_blocks;

@@ -4138,8 +4138,7 @@ void interpret(
             {
                 ip += 1;
                 memcpy(&i1, ip, sizeof(int32_t));
-                ip = program + i1 - 1;
-                ip++;
+                ip = program + i1;
                 NEXT_INST;
             }
             CASE_CP GOTONPSTACK:
