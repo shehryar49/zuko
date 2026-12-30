@@ -1107,9 +1107,55 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             }
             ctx->STACK_SIZE += 1;
         }
+        else if(stmt -> type == assign_add_node)
+        {
+            AS_NODE_PTR(AssignNode, a, stmt);
+            ctx->line_num = a->line;
+            
+            if(a->lhs->type == id_node)
+            {
+                AS_NODE_PTR(IdNode, id, a->lhs);
+                const char* name = id->val;
+                bool is_global = false;
+                bool is_self = false;
+                int32_t idx = resolve_name(ctx, name, &is_global, true, &is_self);
+                expr_bytecode(ctx, a->lhs);
+                expr_bytecode(ctx, a->rhs);
+                instruction(ctx, ADD);
+                if(is_global)
+                    instruction_op_i32(ctx, ASSIGN_GLOBAL, idx);
+                else if(is_self)
+                {
+                    foo = add_to_vm_strings(name);
+                    instruction_op_i32(ctx, ASSIGNSELFMEMB, foo);
+                }
+                else
+                    instruction_op_i32(ctx, ASSIGN, idx);
+            }
+        }
         else if (stmt->type == assign_node)
         {
             AS_NODE_PTR(AssignNode, a, stmt);
+            ctx->line_num = a->line;
+
+            if(a->lhs->type == id_node)
+            {
+                AS_NODE_PTR(IdNode, id, a->lhs);
+                const char* name = id->val;
+                bool is_global = false;
+                bool is_self = false;
+                int32_t idx = resolve_name(ctx, name, &is_global, true, &is_self);
+                expr_bytecode(ctx, a->rhs);
+                if(is_global)
+                    instruction_op_i32(ctx, ASSIGN_GLOBAL, idx);
+                else if(is_self)
+                {
+                    foo = add_to_vm_strings(name);
+                    instruction_op_i32(ctx, ASSIGNSELFMEMB, foo);
+                }
+                else
+                    instruction_op_i32(ctx, ASSIGN, idx);
+            }
             /*ctx->line_num = a->line;
 
             const char* name = ast->childs.arr[1]->val;
@@ -1793,9 +1839,6 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             
             int32_t jmp1_offset_idx = 0; //offset to jump past the if block
             int32_t jmp2_offset_idx = 0;
-            int32_t jmp3_offset_idx = 0;
-            int32_t jmp4_offset_idx = 0;
-            int32_t jmp5_offset_idx = 0;
             
             expr_bytecode(ctx, i->if_condition);  // load if condition
             instruction_op_i32(ctx, GOTOIFFALSE, 0);
@@ -1819,7 +1862,6 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
 
             backpatch(ctx, jmp1_offset_idx, ctx->bytes_done); // configure if's false jmp to here      
 //
-            pair_vector_push(&ctx->backpatches, offset1_idx, ctx->bytes_done);
             Node* elif_block = i->elif_blocks;
             Node* elif_condition = i->elif_conditions;
             sizet_vector the_end;
@@ -1827,14 +1869,13 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
             while (elif_block && elif_condition)
             {
                 AS_NODE_PTR(BlockNode, b, elif_block);
-                size_t goto1_offset_idx;
-                size_t goto2_offset_idx;
+                int32_t goto1_offset_idx = 0;
+                int32_t goto2_offset_idx = 0;
 
                 expr_bytecode(ctx, elif_condition);  // load elif condition
-                zbytearr_push(&ctx->bytecode, GOTOIFFALSE);
-                goto1_offset_idx = ctx->bytes_done + 1;
-                i32_operand(ctx, 0);
-                ctx->bytes_done += 1;
+                instruction_op_i32(ctx, GOTOIFFALSE, 0);
+                goto1_offset_idx = ctx->bytes_done - 4;
+                
                 before = ctx->STACK_SIZE;
                 symtable_clear(&m);
                 ptr_vector_push(&ctx->locals, &m);
@@ -1843,47 +1884,114 @@ size_t compile(compiler_ctx* ctx, BlockNode* block)
                 int32_t eliflocals = m.size;
                 ctx->locals.size--;
 
-                if (eliflocals != 0)
-                {
-                    zbytearr_push(&ctx->bytecode, GOTONPSTACK);
-                    i32_operand(ctx, eliflocals);
-                    goto2_offset_idx = ctx->bytes_done + 1;
-                    i32_operand(ctx, 0);
-                    ctx->bytes_done += 1;
-                }
+                if (eliflocals)
+                    instruction_op_i32_i32(ctx, GOTONPSTACK, eliflocals, 0);
                 else
-                {
-                    zbytearr_push(&ctx->bytecode, GOTO);
-                    goto2_offset_idx = ctx->bytes_done + 1;
-                    i32_operand(ctx, 0);
-                    ctx->bytes_done++;
-                }
-                pair_vector_push(&ctx->backpatches, goto1_offset_idx,
-                                 ctx->bytes_done);
+                    instruction_op_i32(ctx, GOTO, 0);
+
+                goto2_offset_idx = ctx->bytes_done - 4;
+
+                backpatch(ctx, goto1_offset_idx, ctx->bytes_done);
                 sizet_vector_push(&the_end, goto2_offset_idx);
                 elif_block = elif_block->next;
                 elif_condition = elif_condition->next;
             }
-            if(!i->elseblock)
-                {stmt = stmt->next; continue;}  
+
             symtable_clear(&m);
             ptr_vector_push(&ctx->locals, &m);
             before = ctx->STACK_SIZE;
             compile(ctx, (BlockNode*)i->elseblock);  // compile else block
             ctx->STACK_SIZE = before;
-            size_t elseLocals = m.size;
+            size_t elselocals = m.size;
             ctx->locals.size--;
-            if (elseLocals != 0)
-            {
-                zbytearr_push(&ctx->bytecode, NPOP_STACK);
-                i32_operand(ctx, elseLocals);
-                ctx->bytes_done++;
-            }
+            if (elselocals == 1)
+                instruction(ctx, POP_STACK);
+            else if(elselocals > 1)
+                instruction_op_i32(ctx, NPOP_STACK, elselocals);
+            
             for (size_t i = 0; i < the_end.size; i++)
-                pair_vector_push(&ctx->backpatches, the_end.arr[i],
-                                 ctx->bytes_done);
-            if(offset2_idx)
-                pair_vector_push(&ctx->backpatches, offset2_idx, ctx->bytes_done);
+                backpatch(ctx, the_end.arr[i], ctx->bytes_done);
+            backpatch(ctx, jmp2_offset_idx, ctx->bytes_done);
+            symtable_destroy(&m);
+            sizet_vector_destroy(&the_end);
+        }
+        else if (stmt->type == if_node && is_ifelif(stmt))
+        {
+            AS_NODE_PTR(IfNode, i, stmt);
+            
+            int32_t jmp1_offset_idx = 0; //offset to jump past the if block
+            int32_t jmp2_offset_idx = 0;
+            
+            expr_bytecode(ctx, i->if_condition);  // load if condition
+            instruction_op_i32(ctx, GOTOIFFALSE, 0);
+            jmp1_offset_idx = ctx->bytes_done - 4;
+
+            symtable m;
+            symtable_init(&m);
+            ptr_vector_push(&ctx->locals, &m);
+            int32_t before = ctx->STACK_SIZE;
+            compile(ctx, i->if_block);  // compile if block
+            ctx->STACK_SIZE = before;
+            int32_t iflocals = m.size;
+            ctx->locals.size--;
+
+            if(iflocals)
+                instruction_op_i32_i32(ctx, GOTONPSTACK, iflocals, 0);
+            else
+                instruction_op_i32(ctx, GOTO, 0);
+
+            jmp2_offset_idx = ctx->bytes_done - 4;
+
+            backpatch(ctx, jmp1_offset_idx, ctx->bytes_done); // configure if's false jmp to here      
+//
+            Node* elif_block = i->elif_blocks;
+            Node* elif_condition = i->elif_conditions;
+            sizet_vector the_end;
+            sizet_vector_init(&the_end);
+            while (elif_block && elif_condition)
+            {
+                AS_NODE_PTR(BlockNode, b, elif_block);
+                int32_t goto1_offset_idx = 0;
+                int32_t goto2_offset_idx = 0;
+
+                expr_bytecode(ctx, elif_condition);  // load elif condition
+                instruction_op_i32(ctx, GOTOIFFALSE, 0);
+                goto1_offset_idx = ctx->bytes_done - 4;
+                
+                before = ctx->STACK_SIZE;
+                symtable_clear(&m);
+                ptr_vector_push(&ctx->locals, &m);
+                compile(ctx, b);  // compile elif block
+                ctx->STACK_SIZE = before;
+                int32_t eliflocals = m.size;
+                ctx->locals.size--;
+                
+                if(!elif_block->next)
+                {
+                    if(eliflocals == 1)
+                        instruction(ctx, POP_STACK);
+                    else if(eliflocals > 1)
+                        instruction_op_i32(ctx, NPOP_STACK, eliflocals);
+                }
+                else
+                {
+                    if (eliflocals)
+                        instruction_op_i32_i32(ctx, GOTONPSTACK, eliflocals, 0);
+                    else
+                        instruction_op_i32(ctx, GOTO, 0);
+                }
+                goto2_offset_idx = ctx->bytes_done - 4;
+
+                backpatch(ctx, goto1_offset_idx, ctx->bytes_done);
+                if(elif_block->next)
+                    sizet_vector_push(&the_end, goto2_offset_idx);
+                elif_block = elif_block->next;
+                elif_condition = elif_condition->next;
+            }
+
+            for (size_t i = 0; i < the_end.size; i++)
+                backpatch(ctx, the_end.arr[i], ctx->bytes_done);
+            backpatch(ctx, jmp2_offset_idx, ctx->bytes_done);
             symtable_destroy(&m);
             sizet_vector_destroy(&the_end);
         }

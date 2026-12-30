@@ -1144,6 +1144,7 @@ Node* H(parser* ctx)
      BEGIN_LIST comma_separated_expr? END_LIST |
      L_CURLY_BRACKET comma_separated_keyval_pairs? R_CURLY_BRACKET
      */
+    
     token t;
     PARSER_GET_TOKEN(t);
     if (t.type == NUM_TOKEN)
@@ -1154,7 +1155,7 @@ Node* H(parser* ctx)
         return create_byte_node(&ctx->arena, t.content);
     else if (t.type == BOOL_TOKEN)
         return create_bool_node(
-            &ctx->arena, (strcmp(t.content, "true") == 0) ? "true" : "false");
+            &ctx->arena, (strcmp(t.content, "true") == 0) ? true : false);
     else if (t.type == STRING_TOKEN)
         return create_str_node(&ctx->arena, t.content);
     else if (t.type == NIL_TOKEN)

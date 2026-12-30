@@ -637,13 +637,14 @@ void run_zuko_code(const char* filename, char* code, int argc,
         parser_prettyprint_error(ctx);
         return;
     }
-    //print_ast(ast, 0);
+    print_ast(ast, 0);
     compiler_ctx* cctx = create_compiler_context(src);
     uint8_t* bytecode = compile_program(cctx, ast, argc, argv, 0);
     zbytearr tmp = cctx->bytecode;
     //
     //
     dis(bytecode);
+    //return ;
     size_t bytecode_len = cctx->bytes_done;
     parser_cleanup(ctx);
     compiler_destroy(cctx);

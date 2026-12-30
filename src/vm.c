@@ -31,7 +31,7 @@
 #include "vm.h"
 #include "zfileobj.h"
 #include "zobject.h"
-#define THREADED_INTERPRETER  // ask vm to use threaded interpreter if possible
+#define THREADED_INTERPRETER  // use threaded interpreter if possible
 // not defining this macro will always result in the simple switch based
 // interpret loop
 
@@ -103,6 +103,7 @@ void mark();
 void collectGarbage();
 size_t allocated = 0;
 mem_map memory;
+bool vm_initialized = false;
 ///////////////////
 void vm_init()
 {
@@ -120,12 +121,13 @@ void vm_init()
     sizet_vector_init(&try_stack_cleanup);
     sizet_vector_init(&try_limit_cleanup);
     sizet_vector_push(&frames, 0);
+    vm_initialized = true;
 }
 void vm_load(uint8_t* bytecode, size_t length, zuko_src* p)
 {
     program = bytecode;
     program_size = length;
-    GC_THRESHHOLD = 4196;  // chosen at random
+    GC_THRESHHOLD = 4196;  // chosen at random (seems to work well)
     GC_MIN_COLLECT = 4196;
     line_num_table = &p->line_num_table;
     files = &p->files;
@@ -839,7 +841,6 @@ void interpret(
     zdict* pd_ptr1;
     zbytearr* bt_ptr1;
     ip = program + offset;
-
 #ifndef ISTHREADED
     uint8_t inst;
     while (*ip != OP_EXIT)
@@ -4025,11 +4026,8 @@ void interpret(
             }
             CASE_CP JMP:
             {
-                memcpy(&i1, ip++, sizeof(int32_t));
-                ip += 3;
-                int32_t where = ip - program + i1 + 1;
-                ip = program + where - 1;
-                ip++;
+                memcpy(&i1, ++ip, sizeof(int32_t));
+                ip = 4 + ip + i1;
                 NEXT_INST;
             }
             CASE_CP JMPNPOPSTACK:
