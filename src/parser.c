@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <string.h>
 
+#include "ast.h"
 #include "lexer.h"
+#include "refgraph.h"
 #include "str-vec.h"
 #include "token.h"
 #include "zuko-src.h"
@@ -280,12 +282,16 @@ static inline bool add_sym_ref(parser* ctx, const char* name)
     /* adds edge from curr_sym to name, indicating curr symbol uses name*/
     if (name == ctx->curr_sym)  // no self loops
         return false;
-
-    if (!refgraph_getref(&ctx->src->ref_graph, name)) return false;
+    printf("adding reference for %s -> %s\n",ctx->curr_sym, name);
+    if (!refgraph_getref(&ctx->src->ref_graph, ctx->curr_sym)) return false;
     str_vector* neighbours =
         refgraph_getref(&ctx->src->ref_graph, ctx->curr_sym);
     if (str_vector_search(neighbours, name) == -1)
         str_vector_push(neighbours, strdup(name));
+    for(size_t i = 0; i<neighbours->size; i++)
+    {
+        printf("neighbour: %s\n",neighbours->arr[i]);
+    }
     return true;
 }
 ReturnNode* return_stmt(parser* ctx)
@@ -411,11 +417,10 @@ ForNode* for_stmt(parser* ctx)
     PARSER_EXPECT(LParen_TOKEN);
     // the loop control variable
     PARSER_PEEK_TOKEN(tmp);
-    if ((declare_lcv = tmp.type == VAR_TOKEN)) PARSER_CONSUME_PEEKED();
+    if ((declare_lcv = (tmp.type == VAR_TOKEN))) PARSER_CONSUME_PEEKED();
     PARSER_STORE_EXPECT(id_token, ID_TOKEN);
     char* lcv_name = id_token.content;
     PARSER_EXPECT(EQ_TOKEN);
-
     // start
     PARSER_SHIFT(start, expr);
     // to/dto keyword
@@ -424,6 +429,7 @@ ForNode* for_stmt(parser* ctx)
         ;
     else
         PARSE_ERROR("Expected to/dto keyword after loop's start value");
+
     PARSER_SHIFT(end, expr);
     // step
     Node* step = NULL;
@@ -455,7 +461,7 @@ ForNode* for_stmt(parser* ctx)
         PARSER_SHIFT_ASSIGN_RETVAL(body, block);
         PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
     }
-    ForNode* f = create_for_node(&ctx->arena, lcv_name, declare_lcv, start, end,
+    ForNode* f = create_for_node(&ctx->arena, lcv_name, declare_lcv, dto_loop, start, end,
                                  step, (BlockNode*)body, ctx->lexer.line_num);
     CREATE_NODE_OOM_ERROR(f);
     return f;
@@ -643,7 +649,7 @@ WhileNode* dowhile_stmt(parser* ctx)
     PARSER_SHIFT(body, block);
     PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
     WhileNode* stmt = create_dowhile_node(
-        &ctx->arena, condition, (BlockNode*)block, ctx->lexer.line_num);
+        &ctx->arena, condition, (BlockNode*)body, ctx->lexer.line_num);
     return stmt;
 }
 IfNode* elif_else_blocks(parser* ctx, IfNode* if_stmt)
@@ -824,7 +830,7 @@ Node* assign_stmt(parser* restrict ctx, Node* lhs)
     else if (t.type == ADD_EQ_TOKEN)
     {
         PARSER_SHIFT(rhs, expr);
-        Node* ret = (Node*)create_add_assign_node(&ctx->arena, lhs, rhs,
+        Node* ret = (Node*)create_assign_add_node(&ctx->arena, lhs, rhs,
                                                   ctx->lexer.line_num);
         CREATE_NODE_OOM_ERROR(ret);
         return ret;
@@ -832,7 +838,7 @@ Node* assign_stmt(parser* restrict ctx, Node* lhs)
     else if (t.type == SUB_EQ_TOKEN)
     {
         PARSER_SHIFT(rhs, expr);
-        Node* ret = (Node*)create_sub_assign_node(&ctx->arena, lhs, rhs,
+        Node* ret = (Node*)create_assign_sub_node(&ctx->arena, lhs, rhs,
                                                   ctx->lexer.line_num);
         CREATE_NODE_OOM_ERROR(ret);
         return ret;
@@ -840,7 +846,7 @@ Node* assign_stmt(parser* restrict ctx, Node* lhs)
     else if (t.type == MUL_EQ_TOKEN)
     {
         PARSER_SHIFT(rhs, expr);
-        Node* ret = (Node*)create_mul_assign_node(&ctx->arena, lhs, rhs,
+        Node* ret = (Node*)create_assign_mul_node(&ctx->arena, lhs, rhs,
                                                   ctx->lexer.line_num);
         CREATE_NODE_OOM_ERROR(ret);
         return ret;
@@ -848,7 +854,7 @@ Node* assign_stmt(parser* restrict ctx, Node* lhs)
     else if (t.type == DIV_EQ_TOKEN)
     {
         PARSER_SHIFT(rhs, expr);
-        Node* ret = (Node*)create_div_assign_node(&ctx->arena, lhs, rhs,
+        Node* ret = (Node*)create_assign_div_node(&ctx->arena, lhs, rhs,
                                                   ctx->lexer.line_num);
         CREATE_NODE_OOM_ERROR(ret);
         return ret;
@@ -910,7 +916,13 @@ NodeType binop3_to_node_type(token_type type)
     if (type == BITWISE_XOR_TOKEN)
         return xor_node;
     else if (type == BITWISE_AND_TOKEN)
-        return and_node;
+        return bitwiseand_node;
+    else if(type == BITWISE_OR_TOKEN)
+        return bitwiseor_node;
+    else if(type == LSHIFT_TOKEN)
+        return lshift_node;
+    else if(type == RSHIFT_TOKEN)
+        return rshift_node;
     return end_node;
 }
 NodeType binop4_to_node_type(token_type type)
@@ -988,7 +1000,7 @@ Node* C(parser* ctx)
         PARSER_CONSUME_PEEKED();
         PARSER_SHIFT(rhs, D);
         Node* new_result = create_binop_node(
-            &ctx->arena, binop3_to_node_type(t.type), lhs, rhs);
+            &ctx->arena, binop3_to_node_type(t.type), result, rhs);
         result = new_result;
         PARSER_PEEK_TOKEN(t);
     }
@@ -1007,7 +1019,7 @@ Node* D(parser* ctx)
         PARSER_CONSUME_PEEKED();
         PARSER_SHIFT(rhs, E);
         Node* new_result = create_binop_node(
-            &ctx->arena, binop4_to_node_type(t.type), lhs, rhs);
+            &ctx->arena, binop4_to_node_type(t.type), result, rhs);
         result = new_result;
         PARSER_PEEK_TOKEN(t);
     }
@@ -1026,7 +1038,7 @@ Node* E(parser* ctx)
         PARSER_CONSUME_PEEKED();
         PARSER_SHIFT(rhs, F);
         Node* new_result = create_binop_node(
-            &ctx->arena, binop5_to_node_type(t.type), lhs, rhs);
+            &ctx->arena, binop5_to_node_type(t.type), result, rhs);
         result = new_result;
         PARSER_PEEK_TOKEN(t);
     }

@@ -149,7 +149,7 @@ IfNode* create_if_node(arena* a)
     i->if_condition = NULL;
     return i;
 }
-ForNode* create_for_node(arena* a, char* vname, bool decl_lcv, Node* start,
+ForNode* create_for_node(arena* a, char* vname, bool decl_lcv, bool dto, Node* start,
                          Node* end, Node* step, BlockNode* body, size_t line)
 {
     ForNode* f = arena_alloc(a, sizeof(ForNode));
@@ -162,6 +162,8 @@ ForNode* create_for_node(arena* a, char* vname, bool decl_lcv, Node* start,
     f->line = line;
     f->body = body;
     f->decl_lcv = decl_lcv;
+    f->lcv_name = vname;
+    f->dto_loop  = dto;
     return f;
 }
 WhileNode* create_while_node(arena* a, Node* condition, BlockNode* body,
@@ -279,11 +281,11 @@ AssignNode* create_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
     return n;
 }
 
-AssignNode* create_add_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
+AssignNode* create_assign_add_node(arena* a, Node* lhs, Node* rhs, size_t line)
 {
     AssignNode* n = arena_alloc(a, sizeof(AssignNode));
     if (!n) return NULL;
-    n->base.type = assign_node;
+    n->base.type = assign_add_node;
     n->base.next = NULL;
     n->lhs = lhs;
     n->rhs = rhs;
@@ -291,11 +293,11 @@ AssignNode* create_add_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
     return n;
 }
 
-AssignNode* create_sub_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
+AssignNode* create_assign_sub_node(arena* a, Node* lhs, Node* rhs, size_t line)
 {
     AssignNode* n = arena_alloc(a, sizeof(AssignNode));
     if (!n) return NULL;
-    n->base.type = assign_node;
+    n->base.type = assign_sub_node;
     n->base.next = NULL;
     n->lhs = lhs;
     n->rhs = rhs;
@@ -303,11 +305,11 @@ AssignNode* create_sub_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
     return n;
 }
 
-AssignNode* create_div_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
+AssignNode* create_assign_div_node(arena* a, Node* lhs, Node* rhs, size_t line)
 {
     AssignNode* n = arena_alloc(a, sizeof(AssignNode));
     if (!n) return NULL;
-    n->base.type = assign_node;
+    n->base.type = assign_div_node;
     n->base.next = NULL;
     n->lhs = lhs;
     n->rhs = rhs;
@@ -315,11 +317,11 @@ AssignNode* create_div_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
     return n;
 }
 
-AssignNode* create_mul_assign_node(arena* a, Node* lhs, Node* rhs, size_t line)
+AssignNode* create_assign_mul_node(arena* a, Node* lhs, Node* rhs, size_t line)
 {
     AssignNode* n = arena_alloc(a, sizeof(AssignNode));
     if (!n) return NULL;
-    n->base.type = assign_node;
+    n->base.type = assign_mul_node;
     n->base.next = NULL;
     n->lhs = lhs;
     n->rhs = rhs;
@@ -332,7 +334,7 @@ CallNode* create_call_node(arena* a, Node* fn, Node* args, size_t line_num)
     CallNode* n = arena_alloc(a, sizeof(CallNode));
     if (!n) return NULL;
     *n = (CallNode){
-        .base.next = NULL, .base.type = call_node, .fn = fn, .args = args};
+        .base.next = NULL, .base.type = call_node, .fn = fn, .args = args, .line = line_num};
     return n;
 }
 
@@ -442,42 +444,7 @@ Node* create_dict_node(arena* a, Node* keys, Node* values)
     return (Node*)n;
 }
 
-/*void print_ast(Node* n,int spaces)
-{
-    if(!n)
-        return;
-    printf("|%s %s\n",NodeTypeNames[(int)n->type],n->val);
-    spaces+=2;
-    Node* p = n->childs; // first child
-    int count = 0;
-    while(p)
-    {
-        for(int j=0;j<spaces;j++)
-            fputc(' ',stdout);
-        print_ast(p,spaces);
-        p = p->next; // get next sibling
-        count++;
-    }
-    //printf("node has %d childs\n",count);
-    //print_ast(n->childs);
-}*/
 void delete_ast(Node* n) {}
-
-/*void delete_ast(Node* n)
-{
-    if(!n)
-        return;
-    Node* p = n->childs;
-    while(p)
-    {
-        Node* next = p->next;
-        delete_ast(p);
-        p = next;
-    }
-    if(n->type == str_node || n->type == id_node || n->type == num_node)
-        free(n->val);
-    free(n);
-}*/
 
 typedef void (*ast_printer)(Node*, int);
 
@@ -495,9 +462,9 @@ ast_printer printers[] = {print_var_node,
                           print_not_implemented,  // import_node
                           print_not_implemented,  // importas_node
                           print_not_implemented,  // assign_node
-                          print_not_implemented,  // memb_node
-                          print_not_implemented,  // while_node
-                          print_not_implemented,  // dowhile_node
+                          print_memb_node,  // memb_node
+                          print_while_node,  // while_node
+                          print_dowhile_node,  // dowhile_node
                           print_not_implemented,  // for_node
                           print_not_implemented,  // dfor_node//down to for loop
                           print_not_implemented,  // foreach_node
@@ -543,12 +510,12 @@ ast_printer printers[] = {print_var_node,
                           print_not_implemented,  // complement_node
                           print_not_implemented,  // not_node
                           print_not_implemented,  // index_node
-                          print_not_implemented,  // dict_node
-                          print_not_implemented,  // list_node
+                          print_dict_node,  // dict_node
+                          print_list_node,  // list_node
                           print_num_node,
                           print_not_implemented,  // float_node
                           print_not_implemented,  // nil_node
-                          print_not_implemented,  // str_node
+                          print_str_node,  // str_node
                           print_bool_node,  // bool_node
                           print_not_implemented,  // byte_node
                           print_id_node,  // id_node
@@ -590,6 +557,23 @@ void print_block_node(Node* n, int spaces)
         CALL_PRINTER(p)
         p = p->next;
     }
+}
+void print_while_node(Node* n, int spaces)
+{
+    WhileNode* w = (WhileNode*)n;
+    PRINT_SPACES(spaces);
+    puts("|while");
+    CALL_PRINTER(w->condition);
+    CALL_PRINTER(w->body);
+}
+
+void print_dowhile_node(Node* n, int spaces)
+{
+    WhileNode* w = (WhileNode*)n;
+    PRINT_SPACES(spaces);
+    puts("|dowhile");
+    CALL_PRINTER(w->condition);
+    CALL_PRINTER(w->body);
 }
 void print_namespace_node(Node* n, int spaces)
 {
@@ -649,17 +633,55 @@ void print_if_node(Node* n, int spaces)
     if(i->elseblock)
         CALL_PRINTER(i->elseblock);
 }
+void print_list_node(Node* n, int spaces)
+{
+    ListNode* l = (ListNode*)n;
+    PRINT_SPACES(spaces);
+    puts("|list");
+    Node* it;
+    CALL_PRINTER_SLIST(l->elems);
+}
+void print_dict_node(Node* n, int spaces)
+{
+    DictNode* d = (DictNode*)n;
+    PRINT_SPACES(spaces);
+    puts("|dict");
+    Node* k = d->keys;
+    Node* v = d->values;
+    while(k && v)
+    {
+        CALL_PRINTER(k);
+        CALL_PRINTER(v);
+        k = k->next;
+        v = v->next;
+    }
+}
 void print_num_node(Node* n, int spaces)
 {
     NumNode* p = (NumNode*)n;
     PRINT_SPACES(spaces);
     printf("|num: %s\n", p->val);
 }
+void print_str_node(Node* n, int spaces)
+{
+    StrNode* p = (StrNode*)n;
+    PRINT_SPACES(spaces);
+    printf("|str: %s\n", p->val);
+}
 void print_id_node(Node* n, int spaces)
 {
     IdNode* p = (IdNode*)n;
     PRINT_SPACES(spaces);
     printf("|id: %s\n", p->val);
+}
+
+void print_memb_node(Node* n, int spaces)
+{
+    BinOpNode* a = (BinOpNode*)n;
+    PRINT_SPACES(spaces);
+    puts("|memb");
+    CALL_PRINTER(a->lhs);
+    CALL_PRINTER(a->rhs);
 }
 void print_add_node(Node* n, int spaces)
 {

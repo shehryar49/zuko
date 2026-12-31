@@ -528,6 +528,11 @@ token lexer_get_token(lexer* ctx)
             ctx->k++;
             return make_token(BITWISE_AND_TOKEN, "&", ctx->line_num);
         }
+        else if (c == '|')
+        {
+            ctx->k++;
+            return make_token(BITWISE_OR_TOKEN, "|", ctx->line_num);
+        }
         else if (c == '~')
         {
             ctx->k++;

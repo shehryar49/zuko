@@ -302,16 +302,17 @@ typedef struct CallNode
     Node base;
     Node* fn;
     Node* args;  // linked list of arguments
+    size_t line;
 } CallNode;
 
 BlockNode* create_block_node(arena* a);
 // Statements
 VarNode* create_var_node(arena*, char* name, Node* val, size_t line);
 AssignNode* create_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
-AssignNode* create_add_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
-AssignNode* create_sub_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
-AssignNode* create_mul_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
-AssignNode* create_div_assign_node(arena*, Node* lhs, Node* rhs, size_t line);
+AssignNode* create_assign_add_node(arena*, Node* lhs, Node* rhs, size_t line);
+AssignNode* create_assign_sub_node(arena*, Node* lhs, Node* rhs, size_t line);
+AssignNode* create_assign_mul_node(arena*, Node* lhs, Node* rhs, size_t line);
+AssignNode* create_assign_div_node(arena*, Node* lhs, Node* rhs, size_t line);
 TryCatchNode* create_trycatch_node(arena*, char* vname, BlockNode* tryblock,
                                    BlockNode* catchblock, size_t line);
 ReturnNode* create_return_node(arena*, Node* value, size_t line);
@@ -319,7 +320,7 @@ ThrowNode* create_throw_node(arena*, Node* value, size_t line);
 ImportNode* create_import_node(arena*, char* name, size_t line);
 Node* create_continue_node(arena*, size_t line);
 Node* create_break_node(arena*, size_t line);
-ForNode* create_for_node(arena*, char* vname, bool decl_lcv, Node* start,
+ForNode* create_for_node(arena*, char* vname, bool decl_lcv, bool dto, Node* start,
                          Node* end, Node* step, BlockNode* body, size_t line);
 ForEachNode* create_foreach_node(arena*, char* vname, Node* iterable,
                                  BlockNode* body, size_t line);
@@ -354,7 +355,10 @@ CallNode* create_call_node(arena*, Node* fn, Node* args, size_t line_num);
 void print_not_implemented(Node*, int);
 void print_var_node(Node*, int);
 void print_block_node(Node*, int);
+void print_while_node(Node*, int);
+void print_dowhile_node(Node*, int);
 void print_call_node(Node*, int);
+void print_memb_node(Node*, int);
 void print_add_node(Node*, int);
 void print_sub_node(Node*, int);
 void print_div_node(Node*, int);
@@ -365,8 +369,11 @@ void print_if_node(Node*, int);
 void print_file_node(Node*, int);
 void print_func_node(Node*, int);
 void print_nop_node(Node*, int);
+void print_dict_node(Node*, int);
+void print_list_node(Node*, int);
 void print_namespace_node(Node*, int);
 void print_bool_node(Node*, int);
+void print_str_node(Node*, int);
 // Helpers
 void block_add_stmt(BlockNode*, Node*);
 void add_slist_elem(Node**, void*);

@@ -21,7 +21,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.*/
 #ifndef OPCODE_S_H_
 #define OPCODE_S_H_
-enum OPCODE
+typedef enum OPCODE
 {
     LOAD = 1,  // LOAD <type> <value>
     CALLMETHOD = 2,
@@ -109,6 +109,6 @@ enum OPCODE
     LOAD_INT64 = 78,
     LOAD_DOUBLE = 79,
     CONDITIONAL_RETURN_LOCAL = 80,
-};
+}OPCODE;
 
 #endif

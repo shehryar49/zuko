@@ -26,11 +26,11 @@ union FOO2
 
 void dis(uint8_t* bytecode)
 {
-    size_t k = 0;
+    size_t k = 26;
     uint8_t* program = &(bytecode[0]);
 
     unsigned char inst = 0;
-    //printf("0-25  <init Error Classes>\n");
+    printf("0-25  <init Error Classes>\n");
     while (inst != OP_EXIT)
     {
         inst = program[k];
