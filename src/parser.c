@@ -282,15 +282,16 @@ static inline bool add_sym_ref(parser* ctx, const char* name)
     /* adds edge from curr_sym to name, indicating curr symbol uses name*/
     if (name == ctx->curr_sym)  // no self loops
         return false;
-    printf("adding reference for %s -> %s\n",ctx->curr_sym, name);
-    if (!refgraph_getref(&ctx->src->ref_graph, ctx->curr_sym)) return false;
     str_vector* neighbours =
         refgraph_getref(&ctx->src->ref_graph, ctx->curr_sym);
+    if(!neighbours)
+        return false;
     if (str_vector_search(neighbours, name) == -1)
-        str_vector_push(neighbours, strdup(name));
-    for(size_t i = 0; i<neighbours->size; i++)
     {
-        printf("neighbour: %s\n",neighbours->arr[i]);
+        str_vector_push(neighbours, strdup(name));
+        str_vector v;
+        str_vector_init(&v);
+        refgraph_emplace(&ctx->src->ref_graph, name, v);
     }
     return true;
 }
@@ -580,7 +581,7 @@ ClassNode* class_stmt(parser* ctx)
     PARSER_EXPECT(L_CURLY_BRACKET_TOKEN);
     PARSER_SHIFT(body, class_block);
     PARSER_EXPECT(R_CURLY_BRACKET_TOKEN);
-    ClassNode* c = create_class_node(&ctx->arena, id, (BlockNode*)block,
+    ClassNode* c = create_class_node(&ctx->arena, id, (BlockNode*)body,
                                      ctx->lexer.line_num);
     return c;
 }

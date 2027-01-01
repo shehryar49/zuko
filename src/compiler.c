@@ -115,10 +115,9 @@ void extractSymRef(str_vector* ref,
     while (q.size != 0)
     {
         curr = q.arr[--q.size];
-        puts(curr);
         str_vector* adj = refgraph_getref(graph, curr);
-        if(!adj)
-            continue;
+        //if(!adj)
+        //    continue;
         for (size_t i = 0; i < adj->size; i++)
         {
             const char* e = adj->arr[i];
